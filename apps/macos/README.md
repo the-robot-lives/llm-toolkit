@@ -38,6 +38,13 @@ is down it locates the checkout, builds the console into `packages/web/dist`
 if needed, and starts `pnpm dev:api`. Override the checkout with
 `LLM_TOOLKIT_ROOT` or Settings → Checkout.
 
+The console appears as soon as the web view has loaded, not on the next
+health poll. The health poll runs every 1s until the API first answers (and
+while the Thread Overview panel is open), then every 3s, backing off by 1s per
+consecutive failure to at most 10s. Locating the checkout, spawning the console
+and tailing its log all run off the main thread, and stopping the console on
+window close no longer blocks the UI.
+
 ## Console map (parity)
 
 | Mac destination | Web route |
@@ -59,6 +66,23 @@ if needed, and starts `pnpm dev:api`. Override the checkout with
 Merge (`SCR-08`) is not a web route yet, so it is not in the Mac app either.
 
 Menus: **Go** (⌘1–⌘9), **Harness**, **Conversation** (edit/convert/continue/clone/archive), **Index**.
+
+### Thread Overview (⌘⌥T)
+
+**Index → Thread Overview** opens a native panel over the console. It is SwiftUI, not a web
+route, so it still answers when the console cannot render. It shows:
+
+- **Processes** — the supervising shell this app launched (pid, running, uptime); the API's
+  reachability and measured probe latency; per-service status/pid/uptime. The API is a grandchild
+  of the launch shell, so the host has no pid for it: pid/uptime/RSS appear only when the API
+  reports them itself via `GET /api/dev/health`, and stay `—` on an API build without that route.
+- **Indexer** — phase, current/total, the file being worked, and a rate/ETA computed on the Mac
+  from consecutive `/api/index/status` snapshots.
+- **Readiness** — LLM, embeddings, vector store and event-loop lag, all from `/api/dev/health`.
+- **Console log** — the last 40 lines of `~/Library/Logs/LLMToolkit/console.log`.
+
+The panel polls nothing of its own; the app's single health poll loop feeds it, at 1s while the
+panel is open.
 
 When *Use native Mac chrome* is on (default), the web sidebar/header hide and
 the SwiftUI sidebar drives the same pages. Turn it off in Settings to see the

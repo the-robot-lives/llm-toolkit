@@ -10,9 +10,11 @@ struct ConsoleWebView: NSViewRepresentable {
     var reloadToken: Int
     var onRoute: (ConsoleRoute) -> Void
     var onHarness: (Harness) -> Void
+    /// Fires whenever a navigation finishes — the signal that the web view has content to show.
+    var onDidLoad: () -> Void = {}
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onRoute: onRoute, onHarness: onHarness)
+        Coordinator(onRoute: onRoute, onHarness: onHarness, onDidLoad: onDidLoad)
     }
 
     func makeNSView(context: Context) -> WKWebView {
@@ -32,6 +34,9 @@ struct ConsoleWebView: NSViewRepresentable {
         view.uiDelegate = context.coordinator
         view.setValue(false, forKey: "drawsBackground")
         context.coordinator.webView = view
+        // makeNSView already starts the load below; a reload requested before that must not
+        // cancel and restart it on the first update.
+        context.coordinator.lastReloadToken = reloadToken
         if let url = route.url(relativeTo: baseURL) {
             view.load(URLRequest(url: url))
             context.coordinator.loadedPath = route.path
@@ -42,10 +47,17 @@ struct ConsoleWebView: NSViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {
         context.coordinator.onRoute = onRoute
         context.coordinator.onHarness = onHarness
+        context.coordinator.onDidLoad = onDidLoad
 
         if context.coordinator.lastReloadToken != reloadToken {
             context.coordinator.lastReloadToken = reloadToken
-            view.reload()
+            // After a failed first load (the API was not up yet) nothing was ever committed, so
+            // `reload()` has no document to work with: start a fresh load of the route instead.
+            if view.url == nil, let url = route.url(relativeTo: baseURL) {
+                view.load(URLRequest(url: url))
+            } else {
+                view.reload()
+            }
             return
         }
 
@@ -72,15 +84,17 @@ struct ConsoleWebView: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         var onRoute: (ConsoleRoute) -> Void
         var onHarness: (Harness) -> Void
+        var onDidLoad: () -> Void
         weak var webView: WKWebView?
         var loadedPath: String?
         var lastReloadToken = 0
         var lastHarness: Harness?
         var lastNativeChrome: Bool?
 
-        init(onRoute: @escaping (ConsoleRoute) -> Void, onHarness: @escaping (Harness) -> Void) {
+        init(onRoute: @escaping (ConsoleRoute) -> Void, onHarness: @escaping (Harness) -> Void, onDidLoad: @escaping () -> Void) {
             self.onRoute = onRoute
             self.onHarness = onHarness
+            self.onDidLoad = onDidLoad
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -126,6 +140,7 @@ struct ConsoleWebView: NSViewRepresentable {
                 loadedPath = route.path
                 onRoute(route)
             }
+            onDidLoad()
         }
     }
 }

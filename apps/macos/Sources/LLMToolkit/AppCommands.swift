@@ -69,7 +69,18 @@ struct AppCommands: Commands {
             Button("Start Local Console") {
                 Task { await model?.startServers() }
             }
+            Divider()
+            // Native, so it still answers when the web console cannot render.
+            Toggle("Thread Overview", isOn: threadOverviewBinding)
+                .keyboardShortcut("t", modifiers: [.command, .option])
         }
+    }
+
+    private var threadOverviewBinding: Binding<Bool> {
+        Binding(
+            get: { model?.showThreadOverview ?? false },
+            set: { model?.setThreadOverview($0) }
+        )
     }
 
     @ViewBuilder

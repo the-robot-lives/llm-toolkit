@@ -90,23 +90,47 @@ public struct ServerSupervisor: Sendable {
         return process
     }
 
-    public func stop(_ process: Process) {
+    /// Asks the process to exit. Synchronous by design and safe on any actor: `terminate()` is a
+    /// single `kill(SIGTERM)` syscall, so the signal is guaranteed to be *sent* before this returns
+    /// — even if the caller (the app) quits a moment later.
+    public func terminate(_ process: Process) {
         guard process.isRunning else { return }
         process.terminate()
-        let deadline = Date().addingTimeInterval(2)
-        while process.isRunning, Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        if process.isRunning {
-            process.interrupt()
-        }
+    }
+
+    /// Waits for the process to exit and escalates to SIGINT (`interrupt()`) if it ignores the
+    /// request for `gracePeriod`. Never blocks a thread — it suspends on `Task.sleep` between
+    /// 50ms checks — so await it from a detached task, not on the main actor.
+    /// Bounded at `gracePeriod` (2s) plus `escalationWindow` (1s): 3s in total. A cancelled caller
+    /// stops waiting early; the escalation still goes out first, so nothing is left on SIGTERM alone.
+    public func awaitExit(
+        _ process: Process,
+        gracePeriod: TimeInterval = 2,
+        escalationWindow: TimeInterval = 1
+    ) async {
+        let box = ProcessBox(process)
+        if await box.waitForExit(within: gracePeriod) { return }
+        guard process.isRunning else { return }
+        process.interrupt()
+        _ = await box.waitForExit(within: escalationWindow)
+    }
+
+    /// Terminate, then wait with escalation. `await` this from a detached task; callers that must
+    /// guarantee the signal was sent before returning (quit paths) use the two phases separately.
+    public func stop(_ process: Process) async {
+        terminate(process)
+        await awaitExit(process)
+    }
+
+    /// `~/Library/Logs/LLMToolkit/console.log` — stdout and stderr of the supervised console.
+    public static func consoleLogURL(fileManager: FileManager = .default) -> URL {
+        fileManager.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/LLMToolkit/console.log", isDirectory: false)
     }
 
     private func logFileHandle() -> FileHandle? {
-        let logs = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/LLMToolkit", isDirectory: true)
-        try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
-        let file = logs.appendingPathComponent("console.log")
+        let file = Self.consoleLogURL()
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: file.path) {
             FileManager.default.createFile(atPath: file.path, contents: nil)
         }
@@ -115,5 +139,34 @@ public struct ServerSupervisor: Sendable {
 
     public func shellQuote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+
+/// Foundation's `Process` predates concurrency annotations. This box carries one across an
+/// isolation boundary (the supervisor spawns it off the main actor and hands it back, or the quit
+/// path hands it to a detached task). A process that is being stopped may be polled by the
+/// detached stopper and by a relaunch waiting for the port; both only ever read `isRunning`.
+public final class ProcessBox: @unchecked Sendable {
+    public let process: Process
+
+    public init(_ process: Process) {
+        self.process = process
+    }
+
+    /// True once the process has exited; false if `seconds` elapsed first, or the caller was
+    /// cancelled (it then stops waiting at once instead of spinning on a sleep that throws).
+    /// Suspends between checks.
+    public func waitForExit(within seconds: TimeInterval) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(seconds)
+        while process.isRunning {
+            if clock.now >= deadline { return false }
+            do {
+                try await Task.sleep(for: .milliseconds(50))
+            } catch {
+                return false
+            }
+        }
+        return true
     }
 }

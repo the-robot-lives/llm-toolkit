@@ -10,28 +10,42 @@ struct ContentView: View {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 228, max: 280)
         } detail: {
-            if model.route == .claudeMemory {
-                MemoryRootView()
-                    .background(Nocturne.surface)
-            } else {
-                ZStack {
-                    ConsoleWebView(
-                        baseURL: model.preferences.apiURL,
-                        route: model.route,
-                        harness: model.harness,
-                        nativeChrome: model.preferences.useNativeChrome,
-                        reloadToken: model.reloadToken,
-                        onRoute: { model.applyRoute($0) },
-                        onHarness: { model.harness = $0 }
-                    )
-                    .background(Nocturne.surface)
-                    .opacity(model.health.isReady ? 1 : 0)
+            ZStack(alignment: .topTrailing) {
+                if model.route == .claudeMemory {
+                    MemoryRootView()
+                        .background(Nocturne.surface)
+                } else {
+                    ZStack {
+                        ConsoleWebView(
+                            baseURL: model.preferences.apiURL,
+                            route: model.route,
+                            harness: model.harness,
+                            nativeChrome: model.preferences.useNativeChrome,
+                            reloadToken: model.reloadToken,
+                            onRoute: { model.applyRoute($0) },
+                            onHarness: { model.harness = $0 },
+                            onDidLoad: { model.webViewDidLoad = true }
+                        )
+                        .background(Nocturne.surface)
+                        // Shown the moment it has content rather than when the (up to 3s stale)
+                        // health poll agrees. The overlay below still covers it until /api/health
+                        // answers, so a half-loaded console never shows on its own.
+                        .opacity(model.webViewDidLoad ? 1 : 0)
 
-                    if !model.health.isReady {
-                        StartingOverlay()
+                        if !model.health.isReady {
+                            StartingOverlay()
+                        }
                     }
                 }
+
+                // Above the console and the starting overlay alike, so it answers when they cannot.
+                if model.showThreadOverview {
+                    ThreadOverviewPanel()
+                        .padding(12)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
+            .animation(.easeOut(duration: 0.2), value: model.showThreadOverview)
         }
         .navigationTitle(model.route.title)
         .toolbar { toolbar }
