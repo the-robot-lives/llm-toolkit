@@ -33,7 +33,14 @@ export function createIndexRoutes(indexer: IndexerService): Hono {
   routes.get("/status", async (c) => {
     const status = indexer.getStatus();
     const progress = indexer.progress;
-    return c.json({ data: { ...status, progress } });
+    const capabilities = {
+      ftsReady: status.status === "idle" && status.lastIndexed != null,
+      semanticReady: indexer.isSemanticReady(),
+      listingReady: status.conversationCount > 0,
+    };
+    const tiers = indexer.enrichmentTiers();
+    const durations = indexer.durations;
+    return c.json({ data: { ...status, progress, capabilities, tiers, durations } });
   });
 
   routes.get("/preview", async (c) => {

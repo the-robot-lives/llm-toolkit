@@ -25,6 +25,8 @@ import { createLlmRoutes } from "./routes/llm.ts";
 import { createSkillRoutes } from "./routes/skills.ts";
 import { createArtifactRoutes } from "./routes/artifacts.ts";
 import { createServiceRoutes } from "./routes/services.ts";
+import { createDevRoutes } from "./routes/dev-routes.ts";
+import { EventLoopMonitor } from "./services/event-loop-monitor.ts";
 import { createMemoryRoutes } from "./routes/memory.ts";
 import { createToborRoutes } from "./routes/tobor.ts";
 import { createRemoteMemoryRoutes } from "./routes/remote-memory.ts";
@@ -66,6 +68,9 @@ const supervisor = new ServiceSupervisor({
   getConfig: () => loadNplPluginConfig({ cwd: projectRoot ?? process.cwd() }).config,
 });
 
+const eventLoopMonitor = new EventLoopMonitor();
+eventLoopMonitor.start();
+
 const app = new Hono();
 
 // OAuth authorization codes must never enter request logs.
@@ -103,6 +108,14 @@ app.route("/api/agents", createArtifactRoutes(storage, "agents"));
 app.route("/api/commands", createArtifactRoutes(storage, "commands"));
 app.route("/api/mcp", createArtifactRoutes(storage, "mcp"));
 app.route("/api/services", createServiceRoutes(supervisor, { projectRoot }));
+app.route("/api/dev", createDevRoutes({
+  storage,
+  indexer,
+  embeddings,
+  llm: llmService,
+  supervisor,
+  eventLoop: eventLoopMonitor,
+}));
 app.route("/api/memory", createMemoryRoutes());
 const remoteMemory = new RemoteMemoryService(dataDir);
 app.route("/api/remote-memory", createRemoteMemoryRoutes(remoteMemory));
@@ -164,10 +177,19 @@ async function start() {
     const stats = await storage.getStats();
     if (stats.conversationCount === 0) {
       console.log("No conversations indexed — running initial index...");
-      await Promise.allSettled([llmReady, embeddingsReady]);
-      indexer.indexAll().then((result) => {
-        console.log(`Initial index: ${result.indexed} indexed, ${result.errors} errors, ${result.skipped} skipped`);
-      });
+      // Listing/scan start immediately so conversations appear without waiting
+      // on the LLM/embedding-model warmup. llmReady/embeddingsReady still run
+      // in parallel; the describe/embed phases self-gate on their readiness
+      // (llmForPass / embeddings.ready guards in the indexer).
+      indexer.indexAll()
+        .then((result) => {
+          console.log(`Initial index: ${result.indexed} indexed, ${result.errors} errors, ${result.skipped} skipped`);
+        })
+        .catch((err) => {
+          console.error("Initial index failed:", err instanceof Error ? err.message : err);
+        });
+      void llmReady.catch(() => { /* logged downstream */ });
+      void embeddingsReady.catch(() => { /* logged downstream */ });
     }
 
     if ((process.env.LLM_TOOLKIT_WATCH ?? process.env.CLAUDE_ASSIST_WATCH) !== "false") {

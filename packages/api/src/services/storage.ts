@@ -793,6 +793,24 @@ export class StorageService {
     }
   }
 
+  /**
+   * Per-tier conversation counts (Feature: index status tiers). Groups the
+   * `enrichment` column so callers can report how many rows are listing-tier
+   * stubs vs fully-parsed conversations.
+   */
+  getEnrichmentCounts(): { listing: number; full: number } {
+    const out = { listing: 0, full: 0 };
+    if (!this.db) return out;
+    const rows = this.db
+      .prepare("SELECT enrichment, COUNT(*) as count FROM conversations GROUP BY enrichment")
+      .all() as Array<{ enrichment: string; count: number }>;
+    for (const row of rows) {
+      if (row.enrichment === "listing") out.listing = row.count;
+      else if (row.enrichment === "full") out.full = row.count;
+    }
+    return out;
+  }
+
   getIndexStatus(): IndexStatus {
     return {
       status: this._status,

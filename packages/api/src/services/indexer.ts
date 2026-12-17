@@ -34,6 +34,8 @@ import type { LlmService } from "./llm.ts";
 const WORK_EXTRACTION_MESSAGE_BATCH_SIZE = 6;
 const WORK_EXTRACTION_MAX_MESSAGE_CHARS = 1800;
 const WORK_EXTRACTION_MAX_BATCH_CHARS = 12_000;
+/** EWMA smoothing factor for progress ratePerSec (0.3 = new sample is 30% of the estimate). */
+const RATE_EWMA_ALPHA = 0.3;
 
 export interface IndexProgress {
   phase: "idle" | "listing" | "scan" | "describe" | "work-items" | "embed" | "done";
@@ -41,6 +43,12 @@ export interface IndexProgress {
   total: number;
   currentFile?: string;
   llm?: string;
+  /** Wall-clock start of the current index run (ms epoch); cleared on idle. */
+  startedAtMs?: number;
+  /** Wall-clock start of the current phase within the run (ms epoch). */
+  phaseStartedAtMs?: number;
+  /** EWMA of items/sec within the current phase. */
+  ratePerSec?: number;
 }
 
 export interface IndexAllOptions {
@@ -115,6 +123,10 @@ export class IndexerService {
   private doneTimer: ReturnType<typeof setTimeout> | null = null;
   private fileModTimes = new Map<string, number>();
   private _progress: IndexProgress = { phase: "idle", current: 0, total: 0 };
+  // Progress timing/rate state — managed exclusively by setProgress().
+  private rateSample: { current: number; atMs: number } | null = null;
+  private phaseAccum: Record<string, number> = {};
+  private lastRunDurations: Record<string, number> = {};
   private indexingDefaults = { preferLocal: true, deepWindowDays: 14 };
 
   constructor(storage: StorageService, indexSources: Array<string | IndexSource> = [], embeddings?: EmbeddingService, llm?: LlmService) {
@@ -128,6 +140,67 @@ export class IndexerService {
 
   get progress(): IndexProgress {
     return { ...this._progress };
+  }
+
+  /** Per-phase wall-clock ms for the last completed run (empty until a run reaches done). */
+  get durations(): Record<string, number> {
+    return { ...this.lastRunDurations };
+  }
+
+  /**
+   * Single mutation point for progress. Partial replaces the previous payload
+   * (matching the old direct-assignment semantics), then timing metadata is
+   * layered on:
+   *  - run start (idle/done → a working phase): stamps startedAtMs, resets rate
+   *  - phase change: banks the previous phase's elapsed ms, resets rate
+   *  - same phase: EWMA-updates ratePerSec from delta-current/delta-t
+   *  - idle: clears all timing metadata
+   */
+  private setProgress(partial: IndexProgress): void {
+    const now = Date.now();
+    const prev = this._progress;
+    const working = partial.phase !== "idle" && partial.phase !== "done";
+    const runStart = working && (prev.phase === "idle" || prev.phase === "done");
+    let startedAtMs = prev.startedAtMs;
+    let phaseStartedAtMs = prev.phaseStartedAtMs;
+    let ratePerSec = prev.ratePerSec;
+
+    if (runStart) {
+      startedAtMs = now;
+      phaseStartedAtMs = now;
+      ratePerSec = undefined;
+      this.rateSample = { current: partial.current, atMs: now };
+      this.phaseAccum = {};
+    } else if (prev.phase !== partial.phase) {
+      if (phaseStartedAtMs !== undefined) {
+        const key = prev.phase;
+        this.phaseAccum[key] = (this.phaseAccum[key] ?? 0) + (now - phaseStartedAtMs);
+        phaseStartedAtMs = now;
+      }
+      ratePerSec = undefined;
+      this.rateSample = { current: partial.current, atMs: now };
+      if (partial.phase === "done") this.lastRunDurations = { ...this.phaseAccum };
+    } else {
+      const sample = this.rateSample;
+      if (sample) {
+        const dt = now - sample.atMs;
+        const dCurrent = partial.current - sample.current;
+        if (dt > 0 && dCurrent > 0) {
+          const inst = dCurrent / (dt / 1000);
+          ratePerSec = ratePerSec === undefined ? inst : RATE_EWMA_ALPHA * inst + (1 - RATE_EWMA_ALPHA) * ratePerSec;
+        }
+      }
+      this.rateSample = { current: partial.current, atMs: now };
+    }
+
+    if (partial.phase === "idle") {
+      startedAtMs = undefined;
+      phaseStartedAtMs = undefined;
+      ratePerSec = undefined;
+      this.rateSample = null;
+    }
+
+    this._progress = { ...partial, startedAtMs, phaseStartedAtMs, ratePerSec };
   }
 
   setIndexingDefaults(defaults: { preferLocal?: boolean; deepWindowDays?: number }): void {
@@ -146,7 +219,7 @@ export class IndexerService {
     const useLocal = options.useLocalLlm ?? this.indexingDefaults.preferLocal;
 
     this.storage.setIndexStatus("indexing");
-    this._progress = { phase: "listing", current: 0, total: 0 };
+    this.setProgress({ phase: "listing", current: 0, total: 0 });
     await this.runListingPass();
 
     const allFiles: Array<{ source: IndexSource; filePath: string }> = [];
@@ -154,7 +227,7 @@ export class IndexerService {
       allFiles.push(...findSourceFiles(source).map((filePath) => ({ source, filePath })));
     }
 
-    this._progress = { phase: "scan", current: 0, total: allFiles.length };
+    this.setProgress({ phase: "scan", current: 0, total: allFiles.length });
     let indexed = 0;
     let errors = 0;
     let skipped = 0;
@@ -162,7 +235,7 @@ export class IndexerService {
 
     for (let i = 0; i < allFiles.length; i++) {
       const { source, filePath } = allFiles[i];
-      this._progress = { phase: "scan", current: i + 1, total: allFiles.length, currentFile: basename(filePath) };
+      this.setProgress({ phase: "scan", current: i + 1, total: allFiles.length, currentFile: basename(filePath) });
       try {
         const mtime = statSync(filePath).mtimeMs;
         const prevMtime = this.fileModTimes.get(filePath);
@@ -182,10 +255,10 @@ export class IndexerService {
     await this.runDescribePass(pending, useLocal, force);
     await this.runWorkItemsPass(pending, deepWindowDays, force);
     // Emit "done" so polling clients observe it once, then settle to "idle".
-    this._progress = { phase: "done", current: 0, total: 0 };
+    this.setProgress({ phase: "done", current: 0, total: 0 });
     this.doneTimer = setTimeout(() => {
       this.doneTimer = null;
-      this._progress = { phase: "idle", current: 0, total: 0 };
+      this.setProgress({ phase: "idle", current: 0, total: 0 });
       this.storage.setIndexStatus("idle");
     }, 2500);
     return { indexed, errors, skipped };
@@ -202,10 +275,10 @@ export class IndexerService {
     const listable = this.indexSources.filter((source) =>
       source.harness === "claude" || source.harness === "codex" || source.harness === "grok" || source.harness === "agy"
     );
-    this._progress = { phase: "listing", current: 0, total: listable.length };
+    this.setProgress({ phase: "listing", current: 0, total: listable.length });
     let done = 0;
     for (const source of listable) {
-      this._progress = { phase: "listing", current: ++done, total: listable.length, currentFile: basename(source.path) };
+      this.setProgress({ phase: "listing", current: ++done, total: listable.length, currentFile: basename(source.path) });
       try {
         if (source.harness === "grok") await this.listGrokSource(source);
         else if (source.harness === "agy") await this.listAgySource(source);
@@ -337,14 +410,14 @@ export class IndexerService {
     if (pending.length === 0) return;
     const pass = await this.llmForPass(useLocal);
     if (!pass) {
-      this._progress = { phase: "describe", current: 0, total: 0, llm: "unavailable — skipped" };
+      this.setProgress({ phase: "describe", current: 0, total: 0, llm: "unavailable — skipped" });
       return;
     }
-    this._progress = { phase: "describe", current: 0, total: pending.length, llm: pass.label };
+    this.setProgress({ phase: "describe", current: 0, total: pending.length, llm: pass.label });
 
     for (let i = 0; i < pending.length; i++) {
       const conv = pending[i];
-      this._progress = { phase: "describe", current: i + 1, total: pending.length, llm: pass.label, currentFile: basename(conv.sourcePath) };
+      this.setProgress({ phase: "describe", current: i + 1, total: pending.length, llm: pass.label, currentFile: basename(conv.sourcePath) });
       try {
         const description = await this.describeConversation(pass.complete, conv);
         if (description) {
@@ -363,7 +436,7 @@ export class IndexerService {
         // Skip conversations the describe pass produced nothing new for
         // (unless force) — the vector would not change meaningfully.
         if (!force && !conv.description) continue;
-        this._progress = { phase: "embed", current: i + 1, total: pending.length, llm: "embeddings", currentFile: basename(conv.sourcePath) };
+        this.setProgress({ phase: "embed", current: i + 1, total: pending.length, llm: "embeddings", currentFile: basename(conv.sourcePath) });
         try {
           const summaryText = conv.messages
             .slice(0, 10)
@@ -416,19 +489,19 @@ export class IndexerService {
 
     const pass = await this.llmForPass(false); // deep pass uses the DEFAULT (possibly cloud) profile
     if (!pass) {
-      this._progress = { phase: "work-items", current: 0, total: 0, llm: "unavailable — skipped" };
+      this.setProgress({ phase: "work-items", current: 0, total: 0, llm: "unavailable — skipped" });
       return;
     }
-    this._progress = { phase: "work-items", current: 0, total: deep.length, llm: pass.label };
+    this.setProgress({ phase: "work-items", current: 0, total: deep.length, llm: pass.label });
 
     for (let i = 0; i < deep.length; i++) {
       const conv = deep[i];
-      this._progress = { phase: "work-items", current: i + 1, total: deep.length, llm: pass.label, currentFile: basename(conv.sourcePath) };
+      this.setProgress({ phase: "work-items", current: i + 1, total: deep.length, llm: pass.label, currentFile: basename(conv.sourcePath) });
       try {
         const workItems = await this.extractWorkItemsWith(pass.complete, conv.conversationId, conv.harness, conv.sourcePath, conv.messages);
         await this.storage.replaceConversationWorkItems(conv.conversationId, workItems);
         if (this.embeddings?.ready && this.storage.vecAvailable) {
-          this._progress = { phase: "embed", current: i + 1, total: deep.length, llm: pass.label };
+          this.setProgress({ phase: "embed", current: i + 1, total: deep.length, llm: pass.label });
           for (const item of workItems) {
             const embedding = await this.embeddings.embed(workItemEmbeddingText(item));
             await this.storage.upsertWorkItemVector(item.id, embedding);
@@ -497,6 +570,16 @@ export class IndexerService {
 
   getStatus(): { status: string; lastIndexed: string | null; conversationCount: number } {
     return this.storage.getIndexStatus();
+  }
+
+  /** Semantic search capability: embedding model loaded AND sqlite-vec extension usable. */
+  isSemanticReady(): boolean {
+    return this.embeddings?.ready === true && this.storage.vecAvailable;
+  }
+
+  /** Listing-tier vs full-tier conversation row counts (delegates to storage). */
+  enrichmentTiers(): { listing: number; full: number } {
+    return this.storage.getEnrichmentCounts();
   }
 
   async scanPreview(): Promise<ScanPreview> {

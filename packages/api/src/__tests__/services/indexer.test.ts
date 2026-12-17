@@ -191,4 +191,28 @@ describe("IndexerService", () => {
 
     warn.mockRestore();
   });
+
+  test("setProgress preserves startedAtMs across phase changes and fills durations at done", async () => {
+    const indexer = new IndexerService(storage, []);
+    const run = indexer.indexAll();
+    // indexAll stamps phase "listing" synchronously before its first await,
+    // so the run-start progress is observable without racing the passes.
+    const listing = indexer.progress;
+    expect(listing.phase).toBe("listing");
+    expect(typeof listing.startedAtMs).toBe("number");
+    expect(listing.phaseStartedAtMs).toBe(listing.startedAtMs);
+
+    await run;
+
+    const done = indexer.progress;
+    expect(done.phase).toBe("done");
+    expect(done.startedAtMs).toBe(listing.startedAtMs);
+
+    const durations = indexer.durations;
+    expect(Object.keys(durations)).toContain("listing");
+    for (const ms of Object.values(durations)) {
+      expect(typeof ms).toBe("number");
+      expect(ms).toBeGreaterThanOrEqual(0);
+    }
+  });
 });
