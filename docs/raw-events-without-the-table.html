@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>semtext · A world without raw_transcript_events</title>
+<style>
+  :root {
+    --bg:#0b0e14; --panel:#131824; --edge:#232b3d; --ink:#e6edf7; --dim:#8a96ab;
+    --acc:#5aa7ff; --good:#3fd68f; --warn:#ffb454; --bad:#ff6b6b;
+  }
+  *{box-sizing:border-box} body{margin:0;background:radial-gradient(1300px 900px at 75% -10%,#16202f 0%,var(--bg) 55%);
+    color:var(--ink);font:15.5px/1.65 ui-sans-serif,system-ui,-apple-system,sans-serif}
+  article{max-width:880px;margin:0 auto;padding:48px 28px 96px}
+  h1{font-size:30px;line-height:1.25;margin:0 0 6px} h2{font-size:21px;margin:52px 0 10px;color:#cfe0f5;
+    border-bottom:1px solid var(--edge);padding-bottom:6px} h3{font-size:16.5px;margin:26px 0 6px}
+  .byline{color:var(--dim);font-size:13px;margin-bottom:34px}
+  p{margin:10px 0} ul{margin:8px 0 8px 20px;padding:0} li{margin:5px 0}
+  code{font:13px/1.5 ui-monospace,"SF Mono",Menlo,monospace;background:#1a2233;border:1px solid var(--edge);
+    border-radius:5px;padding:1px 5px}
+  .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:18px 0}
+  .fact{background:var(--panel);border:1px solid var(--edge);border-radius:10px;padding:10px 14px}
+  .fact b{display:block;font-size:19px;color:#cfe0f5} .fact span{font-size:12px;color:var(--dim)}
+  .panel{background:var(--panel);border:1px solid var(--edge);border-radius:12px;padding:16px 20px;margin:16px 0}
+  .verdict{border-left:3px solid var(--acc)}
+  table{border-collapse:collapse;width:100%;margin:14px 0;font-size:13.5px}
+  th,td{border:1px solid var(--edge);padding:7px 10px;text-align:left;vertical-align:top}
+  th{background:#1a2233;font-weight:600} td.hi{color:var(--good)} td.mid{color:var(--warn)} td.lo{color:var(--bad)}
+  .pros{border-left:3px solid var(--good)} .cons{border-left:3px solid var(--bad)}
+  .pros h3,.cons h3{margin-top:2px} .tag{display:inline-block;font-size:11px;letter-spacing:.08em;text-transform:uppercase;
+    padding:2px 9px;border-radius:99px;margin-right:6px}
+  .t-a{background:#5aa7ff22;color:var(--acc)} .t-b{background:#ffb45422;color:var(--warn)} .t-c{background:#3fd68f22;color:var(--good)}
+  .flow{font:12.5px/1.9 ui-monospace,Menlo,monospace;color:#b9c4d6;background:#0e1420;border:1px dashed var(--edge);
+    border-radius:10px;padding:12px 16px;white-space:pre;overflow-x:auto}
+  .note{font-size:13px;color:var(--dim)}
+  .kill{color:var(--bad)} .ok{color:var(--good)}
+</style>
+</head>
+<body>
+<article itemscope itemtype="https://schema.org/TechArticle">
+<h1 itemprop="headline">A world without <code>raw_transcript_events</code></h1>
+<div class="byline">semtext · llm-toolkit storage design · 2026-12-17 · companion to <i>raw-transcript-events-crash-course.md</i> · decision-support only — nothing here has been built or committed</div>
+
+<div class="facts" role="facts">
+  <div class="fact"><b>6,517.9 MiB</b><span>the table today · ~54% of the 12 GB DB</span></div>
+  <div class="fact"><b>1,444,224</b><span>rows · claude 1.43 M / 5.97 GB</span></div>
+  <div class="fact"><b>2,135 / 3,650</b><span>conversations with rows — 1,515 already have none</span></div>
+  <div class="fact"><b>~53%</b><span>of stored payload is blobs (attachments, api-request-blobs)</span></div>
+</div>
+
+<h2>1 · Why we built it (the retrospective, honestly)</h2>
+<p>The table is the shape you reach for when every harness normalizes to the same event spine
+— <code>(conversation_id, timestamp, event_type, payload = raw JSON)</code>. At the time it looked nearly free:
+one table serves debug replay, portability rehydration, and a future analytics layer, and “keep the raw
+event” guarantees nothing the lossier <code>universal_messages</code> / <code>messages</code> layers can lose.
+It was a <em>scale-blind correctness hedge</em>: cheap at 200 MB, expensive at 6.5 GB.</p>
+<p>What it actually costs today: over half the database file; a write path that DELETEs and re-INSERTs
+every event of a conversation on every source-file change (the same full re-read the tail-indexing lane
+is fixing); ~500 MB WAL churn; and a second full copy of the corpus at rest sitting in the hot,
+backup-worthy, 0644-mode DB file (T-013).</p>
+
+<h2>2 · Waking up without it: what actually dies</h2>
+<p>Take the four real consumers (the crash course’s read-path table) and ask what breaks when the table is gone:</p>
+<table>
+<tr><th>Use case</th><th>Sources alive on disk</th><th>Sources deleted / rotated away</th></tr>
+<tr><td>FTS &amp; semantic search, stats, memory extraction, thread view, Continue (normal path)</td>
+    <td class="hi">unaffected — never read the table</td><td class="hi">unaffected</td></tr>
+<tr><td><code>universal?raw=true</code> verbatim replay (debug)</td>
+    <td class="mid">survivable — re-parse the source file on demand</td><td class="kill">gone</td></tr>
+<tr><td>Portability <code>load()</code> — load-bearing for <b>grok/agy</b> only</td>
+    <td class="mid">survivable — re-parse on demand (agy’s payload is only a lossy computed summary anyway)</td><td class="kill">gone</td></tr>
+<tr><td>Re-enrichment when the normalizer evolves</td>
+    <td class="hi">unaffected — indexer re-reads disk today</td><td class="kill">gone</td></tr>
+<tr><td>Event-level analytics (<code>sessionWorkflow</code>)</td>
+    <td class="hi">unused code — nothing to lose yet</td><td class="kill">would need the source</td></tr>
+</table>
+<div class="panel verdict">
+<p><b>The one irreplaceable function:</b> covering <em>dead sources</em>. Everything else the table does is
+re-derivable from files we already own — often just slower. And the 1,515 conversations with zero rows prove
+the system already tolerates its absence ~40% of the time. The table’s real identity is a <b>loss-prevention
+archive pretending to be a hot cache</b> — we are paying live-database prices for what should be cold-archive prices.</p>
+</div>
+
+<h2>3 · The design axes worth separating</h2>
+<ul>
+<li><b>Dedup</b> — claude transcripts re-send the whole conversation in every api-request-blob; attachments repeat too. ~53% of payload is blobby and highly redundant.</li>
+<li><b>Write cost</b> — append-only vs delete/re-insert. Whatever replaces it must compose with the tail-only indexer landing right now.</li>
+<li><b>Hot/cold placement</b> — keep the DB file small (backup, T-013, WAL), push bulk payload out of it.</li>
+<li><b>Integrity/consistency</b> — one ACID file vs two-tier stores that need an fsck.</li>
+<li><b>Retention truth</b> — keep a copy only when it is the <em>only</em> copy.</li>
+</ul>
+
+<h2>4 · Alternative A <span class="tag t-a">dedup axis</span> — “git for events”: content-addressed blob store + thin index</h2>
+<div class="flow">parse tail → canonicalize event JSON → zstd → sha256
+  ├─ blobs/7f/7f3a9c….zst          (store only if hash unseen)
+  └─ SQLite: raw_event_refs(conv_id, ts, event_type, blob_sha, raw_len)</div>
+<p>Payloads leave SQLite entirely: each unique event body, zstd-compressed, lives once in a sharded
+content-addressed directory; SQLite keeps only a slim reference index. Dedup attacks the exact pathology:
+per-turn request blobs and base64 attachments are repeated content. Expect <b>3–5× from dedup × 3–4× from zstd</b>
+on the blob-heavy 53% — 6.5 GiB plausibly lands at 1–1.5 GiB.</p>
+<div class="panel pros"><h3>Pros</h3><ul>
+<li>Huge, automatic size win; attachments stored exactly once across the whole corpus</li>
+<li>Append-only (fixes the DELETE+re-INSERT churn; composes directly with the tail-indexing lane)</li>
+<li>Immutable blobs → free integrity checking, easy rsync/backup of the payload tier independently of the DB</li>
+<li>Payload tier can be dir-permissioned 700 / encrypted separately — improves the T-013 posture</li>
+</ul></div>
+<div class="panel cons"><h3>Cons</h3><ul>
+<li>Two-tier consistency: garbage-collecting unreferenced blobs needs a sweep (refcounts drift; mark-sweep is safer)</li>
+<li>Reads are 2-hop (index row → blob file); forensic tooling now spans files + DB</li>
+<li>Hashing CPU on the write path — fine once the worker_threads lane lands, a stall before that</li>
+<li>Millions of small files unless you later pack them (packfile = the next refactor nobody scheduled)</li>
+</ul></div>
+
+<h2>5 · Alternative B <span class="tag t-b">write-cost axis</span> — log-structured segment files; SQLite demoted to a manifest</h2>
+<div class="flow">raw/&lt;harness&gt;/&lt;conv_id&gt;/0003.jsonl.zst     (append-only segments, roll at ~8 MB)
+manifest: segment(path, events, bytes, first_ts, last_ts,
+                  source_path, source_inode, source_size, source_mtime)</div>
+<p>Raw leaves the relational model completely. Each conversation gets ordered, compressed, append-only
+segment files; SQLite stores only the manifest plus per-source capture positions. Tail-indexing makes writes
+nearly free — new bytes append to the current segment, nothing is ever rewritten. Portability becomes
+“stream the segments into the importer”; <code>?raw=true</code> becomes “stream-decode”.</p>
+<div class="panel pros"><h3>Pros</h3><ul>
+<li>DB drops ~54% immediately; WAL churn stops; the hot DB and the bulk corpus get different backup/retention policies naturally</li>
+<li>Cheapest incremental writes of the three; per-byte compression is excellent (whole-file zstd beats per-row JSON)</li>
+<li>Schema-on-read: normalizer evolution never forces a re-write; cold segments can be shipped to external storage with a stub left in the manifest</li>
+</ul></div>
+<div class="panel cons"><h3>Cons</h3><ul>
+<li>Manifest ↔ files can drift (crash between append and manifest insert) → needs an fsck pass</li>
+<li>Small-file sprawl across 2k+ conversations; needs a compaction scheduler</li>
+<li>No SQL-side querying of payloads — event analytics move to app-level streaming scans (parquet would fix that but imports a foreign dep into the TS stack)</li>
+<li>Corpus copy still exists, just as files — T-013 posture unchanged unless you also tighten the dir</li>
+</ul></div>
+
+<h2>6 · Alternative C <span class="tag t-c">storage-itself axis</span> — the eviction vault: store nothing; archive only what is dying</h2>
+<div class="flow">live source   → no archive at all; debug/portability re-parse on demand
+source dies   → watcher sees unlink/rename/truncate → dump once:
+                vault/&lt;harness&gt;/&lt;sha13&gt;.jsonl.zst  ·  conversations.archived = 1
+app restart   → startup sweep: stat every known source_path;
+                any that vanished while the app was down → archive it now</div>
+<p>The inversion: stop caching the 99% whose files are still alive. The watcher already sees
+unlink/rename (claude’s prune is a rename, which is detectable), and a startup reconcile sweep closes the
+app-was-closed gap. Debug and portability endpoints re-parse live sources on demand (interactive-latency
+fine; seconds for one file) and read vault files for dead ones.</p>
+<div class="panel pros"><h3>Pros</h3><ul>
+<li>Steady-state cost ≈ only what actually vanished (likely well under 1% of 6.5 GiB); DB drops ~6 GB the day you drop the table</li>
+<li>Retention becomes honest: a second copy exists <em>only when it is the only copy</em> — the strongest T-013 story of the three</li>
+<li>No write path, no GC, no manifest fsck — the simplest system that still closes the data-loss hole</li>
+</ul></div>
+<div class="panel cons"><h3>Cons</h3><ul>
+<li>On-demand re-parse latency: great for one conversation, weak for bulk export of thousands (a backfill would re-walk everything)</li>
+<li>Coverage depends on watcher + startup sweep being right; a crash during an external delete can still miss a file</li>
+<li>agy loses its computed payload shape — regenerated at read time (it was lossy anyway); grok still requires the source file present (encrypted_content is excluded by design regardless)</li>
+<li>Analytics over raw events would need a re-walk — fine while <code>sessionWorkflow</code> is dead code, not fine if you build on it later</li>
+</ul></div>
+
+<h2>7 · Head-to-head</h2>
+<table>
+<tr><th>Criterion</th><th>A · blob store</th><th>B · segments</th><th>C · eviction vault</th></tr>
+<tr><td>Steady-state bytes</td><td class="hi">~1–1.5 GiB</td><td class="hi">~1.5–2 GiB</td><td class="hi">≈ only dead sources</td></tr>
+<tr><td>Write cost on file change</td><td class="hi">append refs, dedup hits</td><td class="hi">append bytes</td><td class="hi">zero</td></tr>
+<tr><td>DB-file shrink</td><td class="hi">total</td><td class="hi">total</td><td class="hi">total</td></tr>
+<tr><td>Consistency model</td><td class="mid">blob GC</td><td class="lo">manifest fsck</td><td class="hi">one table, one dir</td></tr>
+<tr><td>Replay/portability for live source</td><td class="hi">O(1) per event</td><td class="hi">streaming</td><td class="mid">re-parse cost</td></tr>
+<tr><td>Coverage of dead sources</td><td class="hi">total</td><td class="hi">total</td><td class="mid">watcher + sweep</td></tr>
+<tr><td>Analytics over raw events</td><td class="mid">2-hop scan</td><td class="mid">app-level scan</td><td class="lo">re-walk or vault scan</td></tr>
+<tr><td>Ops pieces added</td><td>GC sweep, hash CPU</td><td>compactor, fsck</td><td>startup sweep</td></tr>
+<tr><td>Complexity vs today</td><td class="mid">higher</td><td class="mid">higher</td><td class="hi">lower</td></tr>
+</table>
+
+<h2>8 · What I’d actually run</h2>
+<div class="panel verdict">
+<p><b>C as the default, A as the tier C writes into.</b> The vault is Alternative C’s policy with Alternative A’s
+storage primitive: archive only sources that die, store those archives as deduped, zstd, content-addressed blobs
+(dead claude conversations repeat all their per-turn blobs too, so A earns its keep exactly where C stores anything).
+B buys the most if you decide you want <em>event analytics</em> later — otherwise it’s the most machinery for the
+least unique capability.</p>
+<p><b>Bridge plan (the part that makes it safe, in order):</b></p>
+<ol>
+<li><b>Salvage first.</b> One-time migration: for every existing row whose <code>source_path</code> no longer exists (or whose size/inode no longer matches the manifest), export that conversation’s events into the vault, marked <code>archived</code>. This is the only step that preserves what the table holds <em>today</em> that nothing else does.</li>
+<li><b>Point consumers at the new world.</b> <code>?raw=true</code> / portability / continue resolve live source → parse; else vault → stream. Same endpoints, different backends.</li>
+<li><b>Add the capture-on-death watcher + startup reconcile.</b></li>
+<li><b>Then</b> <code>DROP TABLE raw_transcript_events</code> — ~6.3 GiB back, WAL churn gone, T-013 halved.</li>
+</ol>
+<p class="note">Sequencing note: don’t decide while the perf fan-out is in flight — Lane A’s tail-indexing already
+softens the table’s worst write behavior, and whichever way this goes, its offset/inode bookkeeping is exactly the
+“source identity” layer steps 1 and 3 need. The table stays untouched per your call until then.</p>
+</div>
+
+</article>
+</body>
+</html>
