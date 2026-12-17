@@ -19,11 +19,15 @@ Single SQLite file at `~/.llm-toolkit/llm-toolkit.db` (configurable via `LLM_TOO
 
 | Table | Purpose |
 |-------|---------|
-| conversations | Metadata: harness, project/source paths, title, tags JSON, status, counts, dates |
+| conversations | Metadata: harness, project/source paths, title, tags JSON, status, counts, dates; `enrichment` tier (`'listing'` stub vs `'full'`) |
 | messages | Flattened role/content/timestamp rows optimized for FTS and list views |
 | universal_messages | Structured cross-harness messages (JSON payload) for transfer, memory hooks, continuation |
-| raw_transcript_events | Provider-native records retained for audit, replay, and re-parse |
+| raw_transcript_events | Provider-native records retained for audit, replay, and re-parse (no retention/pruning policy yet — growth under review) |
 | conversation_work_items | Optional LLM-extracted work units (kind, title, evidence, message range, confidence) |
+
+### Enrichment tiers
+
+`conversations.enrichment` (TEXT, default `'full'`) marks listing-tier stubs vs fully parsed rows. The listing pass upserts stubs with synthetic ids (`listing:<sha256[:16]>`); the full parse deletes same-source stubs when the real conversation id lands. `StorageService.getEnrichmentCounts()` groups by tier for `/api/index/status`.
 
 ### Curation
 
@@ -57,7 +61,7 @@ Harness JSONL → raw_transcript_events → universal_messages → target harnes
                      ↘ messages (+ FTS / vectors)
 ```
 
-Gemini, OpenCode, Aider, and Other are valid `harness` values but importers remain stubbed until sample transcripts are validated.
+Gemini is importable but not default-indexed; OpenCode, Aider, and Other are valid `harness` values whose importers remain pending until sample transcripts are validated.
 
 ## Configuration
 
@@ -74,3 +78,5 @@ Default index sources when watch paths are unset:
 
 - Claude: `~/.claude/projects` (jsonl)
 - Codex: `~/.codex/sessions` (jsonl)
+- Grok: `~/.grok/sessions` (`**/chat_history.jsonl`)
+- Antigravity (agy): `~/.gemini/antigravity-cli` (`conversations/*.db`)

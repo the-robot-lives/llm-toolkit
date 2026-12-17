@@ -10,12 +10,14 @@ A harness is the runtime/client that produced a session transcript.
 |---------|----------|----------------------------|-------|
 | `claude` | implemented | transform implemented | Claude Code JSONL under `~/.claude/projects` by default |
 | `codex` | implemented | transform implemented | Codex sessions under `~/.codex/sessions` by default |
-| `gemini` | stubbed | stubbed | Need real transcripts before parsing |
+| `grok` | implemented | stubbed | Grok Build CLI `chat_history.jsonl` under `~/.grok/sessions` by default; **`encrypted_content` is never indexed** — stripped from reasoning summaries and even from persisted raw events; synthetic user messages are kept but flagged |
+| `agy` | implemented | stubbed | Antigravity CLI per-conversation SQLite under `~/.gemini/antigravity-cli` by default; payloads decoded with a hand-rolled, dependency-free **protobuf wire-format walk** (`readVarint` / recursive `walkWireFields`); listing tier reads only `conversation_summaries.db` |
+| `gemini` | implemented | stubbed | Importer live (`services/native/gemini.ts`) but **not** in the default source registration; needs a configured source to index |
 | `opencode` | stubbed | stubbed | Need real transcripts before parsing |
 | `aider` | stubbed | stubbed | Need real transcripts before parsing |
 | `other` | stubbed | stubbed | Reserved for user-defined adapters |
 
-Default source registration includes Claude and Codex only. Other harnesses may be configured explicitly; importers intentionally no-op until formats are validated.
+Default source registration includes Claude, Codex, Grok, and Antigravity. Gemini may be configured explicitly; opencode/aider/other importers intentionally no-op until formats are validated.
 
 ## Raw transcript retention
 
@@ -26,6 +28,7 @@ Rules:
 1. Never assume normalized text is enough for replay.
 2. Preserve the raw event before deriving universal messages.
 3. Re-parse from raw events when adapter behavior changes.
+4. Strip secrets before persistence — Grok's `encrypted_content` never reaches the DB, raw layer included (the grok importer sanitizes records before storing them).
 
 ## Universal message format
 
