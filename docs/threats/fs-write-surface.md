@@ -47,9 +47,12 @@ user thinks they point (no allowlist, no confirmation of egress targets).
 ## Symlink operations (T-008)
 
 `skills.ts`/`artifacts.ts` enable skills/agents/commands as **symlinks** from
-one canonical source tree into per-provider dests. Safety properties verified
-in code: refuses to remove real (non-symlink) paths, verifies existing symlink
-targets stay within managed sources, never deletes real copies. Residual
+one canonical source tree into per-provider dests; the safety logic lives in
+the Rust `skill-manage/` crate (repo root; exposed via `llm-toolkit skill …`
+and the API routes). Safety properties verified in code: refuses to remove
+real (non-symlink) paths (`symlink_metadata`/`is_symlink` checks in
+`skill-manage/src/link.rs`), canonical-path containment against managed roots
+(`config.rs:244-251`), never deletes real copies. Residual
 risk: the *content* of a linked skill is executed/read by agents (same
 prompt-injection class as memory), and a compromised source repo propagates
 by design — that is the symlink model's stated trade-off.
