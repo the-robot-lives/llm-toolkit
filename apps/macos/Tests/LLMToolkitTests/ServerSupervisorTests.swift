@@ -149,3 +149,71 @@ final class ServerSupervisorTests: XCTestCase {
         XCTAssertEqual(child.terminationStatus, SIGTERM)
     }
 }
+
+/// Lane D (perf fan-out): the supervisor used to launch the API through `pnpm dev:api` (tsx dev
+/// server) unconditionally. These pin the new resolution: a compiled `tsc` bundle under
+/// `packages/api/dist` wins; a dev checkout without one keeps the old fallback.
+final class LaunchCommandResolutionTests: XCTestCase {
+    private let root = URL(fileURLWithPath: "/tmp/llm-toolkit-root")
+
+    func testBundleCandidatesPreferTscLayout() {
+        let candidates = ServerSupervisor.apiBundleEntryCandidates(toolkitRoot: root)
+        XCTAssertEqual(candidates.first?.path, root.appendingPathComponent("packages/api/dist/api/src/index.js").path)
+        XCTAssertEqual(candidates.last?.path, root.appendingPathComponent("packages/api/dist/index.js").path)
+    }
+
+    func testLaunchScriptRunsNodeWhenABundleEntryExists() {
+        let entry = root.appendingPathComponent("packages/api/dist/api/src/index.js").path
+        let script = ServerSupervisor.launchScript(rootPath: root.path, bundleEntryPath: entry)
+        XCTAssertTrue(script.contains("node \(ServerSupervisor.shellQuote(entry))"))
+        XCTAssertFalse(script.contains("pnpm dev:api"))
+        // Both modes still serve the console out of packages/web/dist, so the build-if-missing guard stays.
+        XCTAssertTrue(script.contains("packages/web/dist/index.html"))
+        XCTAssertTrue(script.contains("cd \(ServerSupervisor.shellQuote(root.path))"))
+    }
+
+    func testLaunchScriptFallsBackToDevModeWithoutABundle() {
+        let script = ServerSupervisor.launchScript(rootPath: root.path, bundleEntryPath: nil)
+        XCTAssertTrue(script.contains("pnpm dev:api"))
+        XCTAssertFalse(script.contains("node "))
+    }
+
+    /// End to end through `makeLaunchPlan`: a toolkit root that *has* the compiled entry must plan
+    /// `node <entry>`; the same root without it must keep planning the dev fallback. The launch
+    /// itself still runs off the main thread via `start()` — unchanged.
+    func testMakeLaunchPlanChoosesBasedOnBundleExistence() throws {
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("llm-toolkit-launch-res-\(UUID().uuidString)", isDirectory: true)
+        let entry = temp.appendingPathComponent("packages/api/dist/api/src/index.js")
+        try FileManager.default.createDirectory(at: entry.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: temp.appendingPathComponent("packages/web"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: temp.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try Data("console.log('bundle')\n".utf8).write(to: entry)
+        try Data("{}".utf8).write(to: temp.appendingPathComponent("packages/web/package.json"))
+        try Data("{}".utf8).write(to: temp.appendingPathComponent("packages/api/package.json"))
+        try Data("#!/bin/bash\n".utf8).write(to: temp.appendingPathComponent("bin/llm-toolkit"))
+        defer { try? FileManager.default.removeItem(at: temp) }
+
+        let supervisor = ServerSupervisor(
+            locator: ToolkitLocator(
+                environment: [:],
+                homeDirectory: temp,
+                currentDirectory: temp,
+                considerCompilationPath: false
+            ),
+            pathEnvironment: ["PATH": "/usr/bin"]
+        )
+        var prefs = AppPreferences()
+        prefs.toolkitRootPath = temp.path
+
+        let built = try supervisor.makeLaunchPlan(preferences: prefs)
+        XCTAssertTrue(built.arguments[1].contains("node \(ServerSupervisor.shellQuote(entry.path))"))
+        XCTAssertFalse(built.arguments[1].contains("pnpm dev:api"))
+
+        try FileManager.default.removeItem(at: entry)
+        let fallback = try supervisor.makeLaunchPlan(preferences: prefs)
+        XCTAssertTrue(fallback.arguments[1].contains("pnpm dev:api"))
+        XCTAssertFalse(fallback.arguments[1].contains("node "))
+        XCTAssertEqual(fallback.environment["PORT"], "3100", "dev fallback keeps the PORT pinning")
+    }
+}

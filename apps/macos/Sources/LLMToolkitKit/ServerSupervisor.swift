@@ -55,12 +55,41 @@ public struct ServerSupervisor: Sendable {
         locator.locate(explicitRoot: preferences.toolkitRootURL)
     }
 
+    /// Candidates for the compiled API entry point, most preferred first. `pnpm --filter
+    /// @llm-toolkit/api build` (tsc) emits `dist/api/src/index.js` because the shared workspace
+    /// package is compiled alongside the API; `dist/index.js` is the flat layout a future bundler
+    /// would produce. Native deps (better-sqlite3, sqlite-vec) are not bundled: the bundle keeps
+    /// them as plain `require`s resolved from the toolkit root's node_modules, so launching is a
+    /// bare `node <entry>` with no packing step.
+    public static func apiBundleEntryCandidates(toolkitRoot: URL) -> [URL] {
+        [
+            "packages/api/dist/api/src/index.js",
+            "packages/api/dist/index.js",
+        ]
+        .map { toolkitRoot.appendingPathComponent($0) }
+    }
+
+    /// Pure launch-command resolution. `bundleEntryPath` is the existing compiled entry (the first
+    /// existing candidate from `apiBundleEntryCandidates`), or nil for a dev checkout without a
+    /// build — which falls back to the tsx dev server. Both modes serve the console out of
+    /// `packages/web/dist`, so both keep the build-it-if-missing guard. Static and free of I/O so
+    /// tests can pin the choice without touching the filesystem.
+    public static func launchScript(rootPath: String, bundleEntryPath: String?) -> String {
+        let guardWebDist = "if [ ! -f packages/web/dist/index.html ]; then pnpm --filter @llm-toolkit/web build; fi"
+        if let entry = bundleEntryPath {
+            return "cd \(shellQuote(rootPath)) && \(guardWebDist) && node \(shellQuote(entry))"
+        }
+        return "cd \(shellQuote(rootPath)) && \(guardWebDist) && pnpm dev:api"
+    }
+
     public func makeLaunchPlan(preferences: AppPreferences) throws -> LaunchPlan {
         guard let root = resolveRoot(preferences: preferences) else {
             throw ServerSupervisorError.toolkitRootNotFound
         }
-        let quoted = shellQuote(root.path)
-        let script = "cd \(quoted) && if [ ! -f packages/web/dist/index.html ]; then pnpm --filter @llm-toolkit/web build; fi && pnpm dev:api"
+        let bundleEntry = Self.apiBundleEntryCandidates(toolkitRoot: root)
+            .first { FileManager.default.fileExists(atPath: $0.path) }?
+            .path
+        let script = Self.launchScript(rootPath: root.path, bundleEntryPath: bundleEntry)
         var environment = pathEnvironment
         if environment["PORT"] == nil {
             environment["PORT"] = "\(preferences.apiURL.port ?? 3100)"
@@ -137,8 +166,12 @@ public struct ServerSupervisor: Sendable {
         return try? FileHandle(forWritingTo: file)
     }
 
-    public func shellQuote(_ value: String) -> String {
+    public static func shellQuote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    public func shellQuote(_ value: String) -> String {
+        Self.shellQuote(value)
     }
 }
 

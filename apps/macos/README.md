@@ -35,8 +35,36 @@ Override the destination with `INSTALL_DIR=$HOME/Applications`.
 
 On first launch the app probes `http://localhost:3100/api/health`. If that
 is down it locates the checkout, builds the console into `packages/web/dist`
-if needed, and starts `pnpm dev:api`. Override the checkout with
+if needed, and starts the API. Override the checkout with
 `LLM_TOOLKIT_ROOT` or Settings → Checkout.
+
+### API launch: built bundle first, dev fallback
+
+The supervisor resolves the launch command from one filesystem fact — does a
+compiled API bundle exist under the toolkit root?
+
+- **Bundle present** (the packaged app path): `node packages/api/dist/api/src/index.js`,
+  run from the toolkit root. `make app` / `make install-osx` build the bundle
+  first (`pnpm --filter @llm-toolkit/api build`, i.e. `tsc`), so the shipped
+  app starts the production build — no tsx, no watch, fast startup. Native
+  deps (`better-sqlite3`, `sqlite-vec`) are *not* bundled: the compiled entry
+  keeps them as plain requires, resolved from the toolkit root's
+  `node_modules` at runtime. The `@llm-toolkit/shared` workspace import
+  resolves to its `src/*.ts` and needs Node 22.18+ (built-in type stripping;
+  no enums/namespaces are used, so stripping suffices).
+- **Bundle absent** (dev checkout without a build): the previous behaviour,
+  `pnpm dev:api` (tsx dev server).
+
+Both modes serve the console out of `packages/web/dist` and keep the
+build-it-if-missing guard for it, and both get `PORT` pinned from the app's
+API URL. The choice lives in one pure function,
+`ServerSupervisor.launchScript(rootPath:bundleEntryPath:)`, with the entry
+candidates in `apiBundleEntryCandidates(toolkitRoot:)` — covered by
+`LaunchCommandResolutionTests`.
+
+`make app` runs the `api-bundle` target first and fails hard if the tsc build
+fails (or if pnpm is missing and no bundle exists), so an install never
+silently ships a dev-mode app.
 
 The console appears as soon as the web view has loaded, not on the next
 health poll. The health poll runs every 1s until the API first answers (and

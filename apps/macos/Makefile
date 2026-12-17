@@ -1,7 +1,7 @@
 # Native macOS host for llm-toolkit.
 # Starts or attaches to the Hono process on :3100 (which also serves the console).
 
-.PHONY: build test test-kits run app icon install install-osx install-macos install/osx install/macos uninstall-osx clean
+.PHONY: build test test-kits run app api-bundle icon install install-osx install-macos install/osx install/macos uninstall-osx clean
 
 SWIFT ?= swift
 CONFIG ?= debug
@@ -25,7 +25,19 @@ test-kits: ## Nested local package tests (ClaudeMemoryKit incl. golden parity)
 run: ## Launch (attaches to :3100 / starts pnpm dev:api)
 	$(SWIFT) run LLMToolkit
 
-app: ## Assemble a double-clickable .app under .build/
+api-bundle: ## Compile packages/api with tsc so the app launches `node <dist>` instead of pnpm dev:api
+	@if command -v pnpm >/dev/null 2>&1; then \
+		echo "==> Building API bundle (tsc)"; \
+		(cd "$(TOOLKIT_ROOT)" && pnpm --filter @llm-toolkit/api build) \
+			|| { echo "Fatal: API bundle build failed; refusing to ship a dev-mode app."; exit 1; }; \
+	elif [ -f "$(TOOLKIT_ROOT)/packages/api/dist/api/src/index.js" ]; then \
+		echo "==> pnpm not found; reusing existing API bundle."; \
+	else \
+		echo "Fatal: pnpm not found and no API bundle at packages/api/dist; refusing to ship a dev-mode app."; \
+		exit 1; \
+	fi
+
+app: api-bundle ## Assemble a double-clickable .app under .build/
 	$(SWIFT) build -c release
 	@bin="$$($(SWIFT) build -c release --show-bin-path)/$(EXECUTABLE)"; \
 	test -x "$$bin"; \
