@@ -1,4 +1,12 @@
 // 〚📁:10f39db8-e644-535b-aa88-cb224e2df470〛 StorageService :: SQLite schema owner — boot DDL, PRAGMA column-add migrations, table access.
+// Purpose: sole owner of all SQLite persistence for the indexer/API (conversations, messages,
+// universal_messages, raw_transcript_events, embeddings, tags, datasets) plus the per-source
+// tail-resume bookkeeping (source_resume) used by indexer.ts append-only indexing.
+// Works with: indexer.ts (all reads/writes go through here), native/* importers via UniversalMessage/
+// RawTranscriptEvent shapes, EmbeddingService (sqlite-vec).
+// Invariants: raw_transcript_events is append-cache only — never dropped/truncated wholesale;
+// tail appends (applyTailAppend) are insert-only and single-transaction; rowToConversation must
+// stay in sync with the conversations DDL.
 
 import Database from "better-sqlite3";
 import type {
@@ -93,6 +101,13 @@ export class StorageService {
   async initialize(): Promise<void> {
     this.db = new Database(this.dbPath);
     this.db.pragma("journal_mode = WAL");
+    // WAL + synchronous=NORMAL: durability moves to checkpoint time; commits no longer fsync.
+    // Safe under WAL (a crash may lose the last checkpoints' worth of txns but never corrupts).
+    this.db.pragma("synchronous = NORMAL");
+    // Default autocheckpoint (1000 pages) left the WAL at 495MB on the live 12GB DB under the
+    // indexer's long write bursts. 1500 pages (~6MB) bounds WAL growth to a few MB between
+    // checkpoints while keeping checkpoint frequency low enough not to thrash readers.
+    this.db.pragma("wal_autocheckpoint = 1500");
     this.db.pragma("foreign_keys = ON");
 
     this.db.exec(`
@@ -161,6 +176,20 @@ export class StorageService {
       );
 
       CREATE INDEX IF NOT EXISTS idx_raw_events_conversation ON raw_transcript_events(conversation_id);
+    `);
+
+    // source_resume: byte-offset/inode identity per append-only transcript file so the indexer
+    // can tail-resume instead of full re-parsing. Only written after a complete full parse.
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS source_resume (
+        source_path          TEXT PRIMARY KEY,
+        byte_offset          INTEGER NOT NULL,
+        inode                INTEGER NOT NULL,
+        device               INTEGER NOT NULL,
+        record_count         INTEGER NOT NULL,
+        content_record_count INTEGER NOT NULL,
+        updated_at           TEXT NOT NULL
+      );
     `);
 
     this.db.exec(`
@@ -540,8 +569,27 @@ export class StorageService {
     sourceMtime?: number | null;
     sourceSize?: number | null;
   }): Promise<void> {
-    const db = this.getDb();
-    db.prepare(`
+    await this.upsertConversationSync(conv);
+  }
+
+  /** Conversation upsert core (sync) — shared by upsertConversation and applyTailAppend. */
+  private upsertConversationSync(conv: {
+    id: string;
+    harness?: AgentHarness;
+    projectPath: string;
+    startedAt: string;
+    updatedAt: string;
+    messageCount: number;
+    title: string;
+    summary?: string | null;
+    tags?: string[];
+    status?: string;
+    sourcePath: string;
+    enrichment?: ConversationEnrichment;
+    sourceMtime?: number | null;
+    sourceSize?: number | null;
+  }): void {
+    this.getDb().prepare(`
       INSERT INTO conversations (id, harness, project_path, started_at, updated_at, message_count, title, summary, tags, status, source_path, enrichment, source_mtime, source_size)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
@@ -713,6 +761,109 @@ export class StorageService {
       eventType: row.eventType,
       raw: JSON.parse(row.payload),
     }));
+  }
+
+  /** True when a source_resume row exists for this path (i.e. a full parse completed at least once). */
+  async getSourceResume(sourcePath: string): Promise<{
+    byteOffset: number;
+    inode: number;
+    device: number;
+    recordCount: number;
+    contentRecordCount: number;
+    updatedAt: string;
+  } | null> {
+    const row = this.getDb().prepare(
+      "SELECT byte_offset as byteOffset, inode, device, record_count as recordCount, content_record_count as contentRecordCount, updated_at as updatedAt FROM source_resume WHERE source_path = ?",
+    ).get(sourcePath) as {
+      byteOffset: number;
+      inode: number;
+      device: number;
+      recordCount: number;
+      contentRecordCount: number;
+      updatedAt: string;
+    } | undefined;
+    if (!row) return null;
+    return {
+      byteOffset: row.byteOffset,
+      inode: row.inode,
+      device: row.device,
+      recordCount: row.recordCount,
+      contentRecordCount: row.contentRecordCount,
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  /** Persist tail-resume bookkeeping for a source file after a full parse or tail append. */
+  async setSourceResume(
+    sourcePath: string,
+    resume: { byteOffset: number; inode: number; device: number; recordCount: number; contentRecordCount: number },
+  ): Promise<void> {
+    this.getDb().prepare(`
+      INSERT INTO source_resume (source_path, byte_offset, inode, device, record_count, content_record_count, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(source_path) DO UPDATE SET byte_offset = excluded.byte_offset, inode = excluded.inode, device = excluded.device, record_count = excluded.record_count, content_record_count = excluded.content_record_count, updated_at = excluded.updated_at
+    `).run(sourcePath, resume.byteOffset, resume.inode, resume.device, resume.recordCount, resume.contentRecordCount, new Date().toISOString());
+  }
+
+  /** Drop resume state (forces full reparse on next change). */
+  async deleteSourceResume(sourcePath: string): Promise<void> {
+    this.getDb().prepare("DELETE FROM source_resume WHERE source_path = ?").run(sourcePath);
+  }
+
+  /**
+   * Atomic insert-only tail append for incremental indexing. Appends new messages/events to an
+   * existing conversation without deleting prior rows (unlike insertMessages/insertRawTranscriptEvents).
+   * Single transaction: conversation upsert + message inserts + resume-row update commit together.
+   */
+  async applyTailAppend(input: {
+    conversation: {
+      id: string;
+      harness?: AgentHarness;
+      projectPath: string;
+      startedAt: string;
+      updatedAt: string;
+      messageCount: number;
+      title: string;
+      summary?: string | null;
+      tags?: string[];
+      status?: string;
+      sourcePath: string;
+      enrichment?: ConversationEnrichment;
+      sourceMtime?: number | null;
+      sourceSize?: number | null;
+    };
+    messages: StoredMessage[];
+    universalMessages: UniversalMessage[];
+    events: RawTranscriptEvent[];
+    contentHash: string;
+    resume: { byteOffset: number; inode: number; device: number; recordCount: number; contentRecordCount: number };
+  }): Promise<void> {
+    const db = this.getDb();
+    db.transaction(() => {
+      this.upsertConversationSync(input.conversation);
+      // Messages whose universal id is already persisted (e.g. a torn trailing line
+      // re-read once completed) are skipped; INSERT OR IGNORE handles universal/raw.
+      const insertMessage = db.prepare("INSERT INTO messages (conversation_id, role, content, timestamp) VALUES (?, ?, ?, ?)");
+      const seen = new Set(
+        (db.prepare("SELECT id FROM universal_messages WHERE conversation_id = ?").all(input.conversation.id) as Array<{ id: string }>).map((r) => r.id),
+      );
+      for (let i = 0; i < input.messages.length; i++) {
+        const universal = input.universalMessages[i];
+        if (universal && seen.has(universal.id)) continue;
+        const msg = input.messages[i];
+        insertMessage.run(msg.conversationId, msg.role, msg.content, msg.timestamp);
+      }
+      const insertUniversal = db.prepare("INSERT OR IGNORE INTO universal_messages (id, conversation_id, role, timestamp, payload) VALUES (?, ?, ?, ?, ?)");
+      for (const msg of input.universalMessages) {
+        insertUniversal.run(msg.id, input.conversation.id, msg.role, msg.timestamp, JSON.stringify(msg));
+      }
+      const insertEvent = db.prepare("INSERT OR IGNORE INTO raw_transcript_events (id, conversation_id, timestamp, harness, event_type, payload) VALUES (?, ?, ?, ?, ?, ?)");
+      for (const event of input.events) {
+        insertEvent.run(event.id, input.conversation.id, event.timestamp, event.harness, event.eventType, JSON.stringify(event.raw));
+      }
+      this.setContentIndexMeta(input.conversation.id, { contentHash: input.contentHash, indexedAt: Date.now() });
+      this.setSourceResume(input.conversation.sourcePath, input.resume);
+    })();
   }
 
   async replaceConversationWorkItems(conversationId: string, items: ConversationWorkItem[]): Promise<void> {

@@ -3,6 +3,7 @@ import { decodeGrokProjectPath, importGrokConversation, readGrokListingEntry } f
 import { importAgyConversation, readAgyListings } from "./native/agy.ts";
 import { importClaudeConversation } from "./native/claude.ts";
 import { importCodexConversation } from "./native/codex.ts";
+import { classifyJsonlLine, isContentRecordType, isTailResumeHarness, parseTailRecords, splitCompleteLines } from "./native/tail.ts";
 // 〚📁:4b2c3249-a37a-5486-a806-6fc7634583f1〛 IndexerService :: JSONL scan to raw/universal/flat layers + two-tier LLM enrichment.
 
 import { createHash } from "node:crypto";
@@ -119,7 +120,8 @@ export class IndexerService {
   private llm: LlmService | null;
   private indexSources: IndexSource[];
   private watcher: unknown = null;
-  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private debounceTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
+  private debounceMs = 2000;
   private doneTimer: ReturnType<typeof setTimeout> | null = null;
   private fileModTimes = new Map<string, number>();
   private _progress: IndexProgress = { phase: "idle", current: 0, total: 0 };
@@ -129,11 +131,12 @@ export class IndexerService {
   private lastRunDurations: Record<string, number> = {};
   private indexingDefaults = { preferLocal: true, deepWindowDays: 14 };
 
-  constructor(storage: StorageService, indexSources: Array<string | IndexSource> = [], embeddings?: EmbeddingService, llm?: LlmService) {
+  constructor(storage: StorageService, indexSources: Array<string | IndexSource> = [], embeddings?: EmbeddingService, llm?: LlmService, options?: { debounceMs?: number }) {
     this.storage = storage;
     this.embeddings = embeddings ?? null;
     this.llm = llm ?? null;
     this.indexSources = normalizeIndexSources(indexSources);
+    this.debounceMs = options?.debounceMs ?? 2000;
   }
 
   getSources(): IndexSource[] { return this.indexSources.map((source) => ({ ...source })); }
@@ -533,9 +536,12 @@ export class IndexerService {
 
   async indexFile(filePath: string, source?: IndexSource, opts?: { force?: boolean; collect?: PendingConversation[] }): Promise<void> {
     const resolvedSource = source ?? this.sourceForFile(filePath) ?? { harness: "claude", path: dirname(filePath), format: "jsonl" };
+    if (isTailResumeHarness(resolvedSource.harness) && !opts?.force) {
+      if (await this.tryIndexTail(filePath, resolvedSource.harness, opts)) return;
+    }
     const parsed = parseHarnessFile(resolvedSource.harness, filePath);
-
     await this.indexParsedFile(parsed, filePath, resolvedSource.harness, opts);
+    if (parsed) await this.recordResumeState(filePath, parsed);
   }
 
   async watch(): Promise<void> {
@@ -562,6 +568,8 @@ export class IndexerService {
   }
 
   async stopWatch(): Promise<void> {
+    for (const timer of this.debounceTimers.values()) clearTimeout(timer);
+    this.debounceTimers.clear();
     if (this.watcher && typeof (this.watcher as { close: () => Promise<void> }).close === "function") {
       await (this.watcher as { close: () => Promise<void> }).close();
       this.watcher = null;
@@ -788,9 +796,170 @@ export class IndexerService {
     }));
   }
 
+  /** Tail reads beyond this many bytes fall back to a full reparse. */
+  private static MAX_TAIL_BYTES = 64 * 1024 * 1024;
+
+  /**
+   * Attempt an insert-only tail append for an append-only harness transcript.
+   * Returns true when the incremental path handled the file; false falls through
+   * to a full reparse (no resume row, identity change, truncation, strict-harness
+   * parse failure, oversized tail, or missing conversation row).
+   */
+  private async tryIndexTail(filePath: string, harness: AgentHarness, opts?: { collect?: PendingConversation[] }): Promise<boolean> {
+    try {
+      const resume = await this.storage.getSourceResume(filePath);
+      if (!resume) return false;
+      const stat = statSync(filePath);
+      if (stat.ino !== resume.inode || stat.dev !== resume.device) {
+        await this.storage.deleteSourceResume(filePath);
+        return false;
+      }
+      if (stat.size < resume.byteOffset) {
+        await this.storage.deleteSourceResume(filePath);
+        return false;
+      }
+      if (stat.size === resume.byteOffset) return true;
+      if (stat.size - resume.byteOffset > IndexerService.MAX_TAIL_BYTES) {
+        await this.storage.deleteSourceResume(filePath);
+        return false;
+      }
+      const buffer = Buffer.alloc(stat.size - resume.byteOffset);
+      const fd = openSync(filePath, "r");
+      try {
+        readSync(fd, buffer, 0, buffer.length, resume.byteOffset);
+      } finally {
+        closeSync(fd);
+      }
+      const { lines, newOffset } = splitCompleteLines(buffer, resume.byteOffset);
+      if (lines.length === 0) return true;
+      const tail = parseTailRecords(harness, lines, filePath, resume.recordCount, resume.contentRecordCount);
+      if (!tail) {
+        await this.storage.deleteSourceResume(filePath);
+        return false;
+      }
+      const conversation = await this.storage.getConversationBySourcePath(filePath);
+      if (!conversation) {
+        await this.storage.deleteSourceResume(filePath);
+        return false;
+      }
+      const existing = await this.storage.getMessages(conversation.id);
+      const newSearchMessages = tail.messages.map(universalToSearchMessage).map((m) => ({
+        conversationId: conversation.id,
+        role: m.role,
+        content: m.content,
+        timestamp: m.timestamp,
+      }));
+      const contentHash = createHash("sha256")
+        .update([...existing, ...newSearchMessages].map((m) => m.content).join("\u0000"))
+        .digest("hex");
+      const updatedAt = [conversation.updatedAt.toISOString(), tail.lastTimestamp].filter(Boolean).sort().pop()!;
+      await this.storage.applyTailAppend({
+        conversation: {
+          id: conversation.id,
+          harness,
+          projectPath: conversation.projectPath,
+          startedAt: conversation.startedAt.toISOString(),
+          updatedAt,
+          messageCount: existing.length + newSearchMessages.length,
+          title: tail.title ?? conversation.title,
+          tags: conversation.tags,
+          status: conversation.status,
+          sourcePath: filePath,
+          enrichment: conversation.enrichment,
+          sourceMtime: Math.round(stat.mtimeMs),
+          sourceSize: stat.size,
+        },
+        messages: newSearchMessages,
+        universalMessages: tail.messages,
+        events: tail.events,
+        contentHash,
+        resume: {
+          byteOffset: newOffset,
+          inode: stat.ino,
+          device: stat.dev,
+          recordCount: resume.recordCount + tail.recordCount,
+          contentRecordCount: resume.contentRecordCount + tail.contentRecordCount,
+        },
+      });
+      if (opts?.collect) {
+        opts.collect.push({
+          conversationId: conversation.id,
+          harness,
+          sourcePath: filePath,
+          messages: [...existing, ...newSearchMessages],
+          updatedAt,
+        });
+        return true;
+      }
+      // Watcher / single-file path: legacy immediate work-item extraction + embedding.
+      await this.indexWorkItems(conversation.id, harness, filePath, [...existing, ...newSearchMessages]);
+      return true;
+    } catch (err) {
+      // Any failure falls back to the full reparse path on the next pass.
+      console.warn(`Tail append failed for ${basename(filePath)}: ${err instanceof Error ? err.message : err}`);
+      return false;
+    }
+  }
+
+  /**
+   * After a full parse, record tail-resume bookkeeping for append-only sources:
+   * byte offset just past the last complete line, file identity, and the record
+   * counts the importer consumed (from providerMetadata.tailResume, adjusted for
+   * any trailing partial line the importer already counted).
+   */
+  private async recordResumeState(filePath: string, parsed: ParsedConversation): Promise<void> {
+    try {
+      const resumeMeta = parsed.providerMetadata?.tailResume as { recordCount: number; contentRecordCount: number } | undefined;
+      if (!resumeMeta) return;
+      const stat = statSync(filePath);
+      const fd = openSync(filePath, "r");
+      try {
+        let window = 262144;
+        let scanStart = 0;
+        let buf = Buffer.alloc(0);
+        let lastNewline = -1;
+        while (true) {
+          scanStart = Math.max(0, stat.size - window);
+          buf = Buffer.alloc(stat.size - scanStart);
+          const read = readSync(fd, buf, 0, buf.length, scanStart);
+          buf = buf.subarray(0, read);
+          lastNewline = buf.lastIndexOf(0x0a);
+          if (lastNewline >= 0 || scanStart === 0) break;
+          window *= 4;
+        }
+        let byteOffset: number;
+        let trailing: string | null = null;
+        if (lastNewline < 0) {
+          byteOffset = 0;
+          trailing = buf.toString("utf-8");
+        } else if (scanStart + lastNewline + 1 < stat.size) {
+          byteOffset = scanStart + lastNewline + 1;
+          trailing = buf.subarray(lastNewline + 1).toString("utf-8");
+        } else {
+          byteOffset = stat.size;
+        }
+        const recordCount = resumeMeta.recordCount - (trailing && classifyJsonlLine(trailing) ? 1 : 0);
+        const contentRecordCount = resumeMeta.contentRecordCount - (trailing && isContentRecordType(trailing) ? 1 : 0);
+        await this.storage.setSourceResume(filePath, {
+          byteOffset,
+          inode: stat.ino,
+          device: stat.dev,
+          recordCount,
+          contentRecordCount,
+        });
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      // Resume bookkeeping is best-effort; failure just means full reparse next time.
+    }
+  }
+
   private debouncedIndex(filePath: string): void {
-    if (this.debounceTimer) clearTimeout(this.debounceTimer);
-    this.debounceTimer = setTimeout(async () => {
+    const existing = this.debounceTimers.get(filePath);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(async () => {
+      this.debounceTimers.delete(filePath);
       try {
         await this.indexFile(filePath);
         this.fileModTimes.set(filePath, Date.now());
@@ -798,7 +967,8 @@ export class IndexerService {
       } catch (e) {
         console.error(`Watch re-index failed for ${filePath}:`, e instanceof Error ? e.message : e);
       }
-    }, 2000);
+    }, this.debounceMs);
+    this.debounceTimers.set(filePath, timer);
   }
 
   private sourceForFile(filePath: string): IndexSource | null {

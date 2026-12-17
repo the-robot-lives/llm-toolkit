@@ -1,3 +1,11 @@
+// 〚📁:codex-native-importer〛 Codex CLI native importer :: rollout JSONL → UniversalThread.
+// Owns: codex transcript parsing (parseRecords, response_item content mapping, session index),
+//       plus the incremental tail importer (importCodexTailRecords) for append-only resumes.
+// Works with: indexer.ts (parseHarnessFile), tail.ts (TailParseResult shape + dispatch).
+// Invariants: strict JSONL — unparseable lines fail the import so callers reparse in full;
+//       message/raw-event ids are `${sourcePath}:${recordIndex}` with absolute indices and stay
+//       stable across resumes; inherited-history rollouts must not be tail-resumed.
+// Refreshed: tail-resume support (Lane A perf fan-out, 2026-12-17).
 import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute } from "node:path";
 import type {
@@ -10,6 +18,7 @@ import type {
   UniversalMessage,
   UniversalThread,
 } from "@llm-toolkit/shared";
+import type { TailParseResult } from "./tail.ts";
 
 type RecordValue = Record<string, unknown>;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -215,7 +224,44 @@ export function importCodexConversation(jsonl: string, sourcePath: string): Univ
     return [{ id: `${sourcePath}:${index}`, role, timestamp: validTime(record.timestamp) ? String(record.timestamp) : fallback, content, providerMessageId: typeof payload.id === "string" ? payload.id : undefined, provenance: { harness: "codex" as const, sourcePath, rawIndex: index }, providerHints: { payloadType: payload.type, ...(typeof payload.phase === "string" ? { phase: payload.phase } : {}) }, providerRaw: record }];
   });
   const firstUser = messages.find(message => message.role === "user");
-  return { id: `codex:${id}`, harness: "codex", sourcePath, projectPath: typeof meta.cwd === "string" ? meta.cwd : dirname(sourcePath), title: firstUser ? firstUser.content.map(describeBlock).join(" ").slice(0, 100) : basename(sourcePath), startedAt: messages[0]?.timestamp ?? fallback, updatedAt: messages.at(-1)?.timestamp ?? fallback, messages, rawEvents: records.map((raw, index) => ({ id: `${sourcePath}:${index}`, timestamp: validTime(raw.timestamp) ? String(raw.timestamp) : fallback, harness: "codex", eventType: String(raw.type ?? "unknown"), raw })), providerMetadata: { sessionId: id, sessionMeta: meta, codexHistory: { mode: "self-contained-rollout", complete: meta.history_mode !== "paginated", historyMode: meta.history_mode ?? "legacy", ...(meta.history_mode === "paginated" ? { note: "Physical paginated records are an indexing view only; use the official history reader for a complete visible conversation." } : {}) } } };
+  return { id: `codex:${id}`, harness: "codex", sourcePath, projectPath: typeof meta.cwd === "string" ? meta.cwd : dirname(sourcePath), title: firstUser ? firstUser.content.map(describeBlock).join(" ").slice(0, 100) : basename(sourcePath), startedAt: messages[0]?.timestamp ?? fallback, updatedAt: messages.at(-1)?.timestamp ?? fallback, messages, rawEvents: records.map((raw, index) => ({ id: `${sourcePath}:${index}`, timestamp: validTime(raw.timestamp) ? String(raw.timestamp) : fallback, harness: "codex", eventType: String(raw.type ?? "unknown"), raw })), providerMetadata: { sessionId: id, sessionMeta: meta, codexHistory: { mode: "self-contained-rollout", complete: meta.history_mode !== "paginated", historyMode: meta.history_mode ?? "legacy", ...(meta.history_mode === "paginated" ? { note: "Physical paginated records are an indexing view only; use the official history reader for a complete visible conversation." } : {}) }, tailResume: { recordCount: records.length, contentRecordCount: 0 } } };
+}
+
+/**
+ * Incremental tail import for append-only rollout files: converts complete
+ * tail lines to messages/events with absolute record indices derived from the
+ * caller's persisted base, so ids match a full reparse exactly. Strict:
+ * returns null on any unparseable line (caller falls back to a full reparse).
+ */
+export function importCodexTailRecords(lines: string[], sourcePath: string, baseRecordIndex: number, _baseContentIndex: number): TailParseResult | null {
+  const events: TailParseResult["events"] = [];
+  const messages: UniversalMessage[] = [];
+  let recordCount = 0;
+  let lastTimestamp: string | null = null;
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let record: RecordValue;
+    try {
+      const value: unknown = JSON.parse(line);
+      const obj = value && typeof value === "object" && !Array.isArray(value) ? value as RecordValue : undefined;
+      if (!obj) return null;
+      record = obj;
+    } catch {
+      return null;
+    }
+    const index = baseRecordIndex + recordCount++;
+    const timestamp = validTime(record.timestamp) ? String(record.timestamp) : new Date(0).toISOString();
+    if (timestamp > (lastTimestamp ?? "")) lastTimestamp = timestamp;
+    events.push({ id: `${sourcePath}:${index}`, timestamp, harness: "codex", eventType: String(record.type ?? "unknown"), raw: record });
+    if (record.type !== "response_item") continue;
+    const payload = record.payload && typeof record.payload === "object" && !Array.isArray(record.payload) ? record.payload as RecordValue : undefined;
+    if (!payload) continue;
+    const content = responseToContent(payload);
+    if (!content.length) continue;
+    const role = payload.type === "message" && ["system", "developer", "user", "assistant"].includes(String(payload.role)) ? payload.role as UniversalMessage["role"] : payload.type === "function_call_output" || payload.type === "custom_tool_call_output" ? "tool" : "assistant";
+    messages.push({ id: `${sourcePath}:${index}`, role, timestamp, content, providerMessageId: typeof payload.id === "string" ? payload.id : undefined, provenance: { harness: "codex" as const, sourcePath, rawIndex: index }, providerHints: { payloadType: payload.type, ...(typeof payload.phase === "string" ? { phase: payload.phase } : {}) }, providerRaw: record });
+  }
+  return { events, messages, recordCount, contentRecordCount: 0, lastTimestamp };
 }
 
 export function codexHasInheritedHistory(jsonl: string): boolean {
@@ -234,7 +280,7 @@ export function codexSessionIndexEntry(context: NativeConversationContext): { id
   return { id: context.sessionId, thread_name: context.title, updated_at: context.createdAt };
 }
 
-function responseToContent(payload: RecordValue): UniversalContentBlock[] {
+export function responseToContent(payload: RecordValue): UniversalContentBlock[] {
   switch (payload.type) {
     case "message": return Array.isArray(payload.content) ? payload.content.map(value => {
       const block = object(value);
@@ -304,7 +350,7 @@ function describeBlock(block: UniversalContentBlock): string {
 }
 function parseRecords(jsonl: string): RecordValue[] { return jsonl.split(/\r?\n/).flatMap((line, index) => { if (!line.trim()) return []; try { const value = object(JSON.parse(line)); if (!value) throw new Error(); return [value]; } catch { throw Object.assign(new Error(`Codex JSONL line ${index + 1} must be a complete JSON object.`), { line: index + 1 }); } }); }
 function object(value: unknown): RecordValue | undefined { return value && typeof value === "object" && !Array.isArray(value) ? value as RecordValue : undefined; }
-function validTime(value: unknown): value is string { if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) || !Number.isFinite(Date.parse(value))) return false; const year = Number(value.slice(0, 4)); const month = Number(value.slice(5, 7)); const day = Number(value.slice(8, 10)); const days = [31, year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]; return month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1]; }
+export function validTime(value: unknown): value is string { if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) || !Number.isFinite(Date.parse(value))) return false; const year = Number(value.slice(0, 4)); const month = Number(value.slice(5, 7)); const day = Number(value.slice(8, 10)); const days = [31, year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]; return month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1]; }
 function issue(code: string, message: string, messageId?: string): ConversationCompatibilityIssue { return { severity: "warning", code: `codex.${code}`, message, ...(messageId ? { messageId } : {}) }; }
 function error(code: string, message: string): ConversationCompatibilityIssue { return { severity: "error", code: `codex.${code}`, message }; }
 function stableUuid(seed: string): string { const hex = createHash("sha256").update(seed).digest("hex"); return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`; }

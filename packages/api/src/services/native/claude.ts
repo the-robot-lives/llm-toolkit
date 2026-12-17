@@ -1,3 +1,11 @@
+// 〚📁:claude-native-importer〛 Claude Code native importer :: session JSONL → UniversalThread.
+// Owns: claude transcript parsing (readRecords, active-chain recovery, message/block conversion),
+//       plus the incremental tail importer (importClaudeTailRecords) for append-only resumes.
+// Works with: indexer.ts (parseHarnessFile), tail.ts (TailParseResult shape + dispatch).
+// Invariants: strict JSONL — any unparseable line fails the import so callers reparse in full;
+//       message/raw-event ids are derived from absolute record indices and stay stable across resumes.
+// Refreshed: tail-resume support (Lane A perf fan-out, 2026-12-17).
+
 import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -6,6 +14,7 @@ import type {
   NativeConversationContext, NativeConversationValidation, UniversalContentBlock,
   UniversalMessage, UniversalThread,
 } from "@llm-toolkit/shared";
+import type { TailParseResult } from "./tail.ts";
 
 type JsonRecord = Record<string, unknown>;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -142,7 +151,7 @@ export function claudeConversationChain(records: JsonRecord[]): JsonRecord[] {
   return chain.flatMap(r => [r, ...(inserts.get(string(r.uuid)) ?? [])]).filter(visible);
 }
 
-function toUniversalBlock(raw: unknown): UniversalContentBlock {
+export function toUniversalBlock(raw: unknown): UniversalContentBlock {
   if (!isObject(raw)) return { type: "unknown", raw, providerRaw: raw };
   const meta = { providerType: string(raw.type), providerRaw: structuredClone(raw) };
   switch (raw.type) {
@@ -198,8 +207,58 @@ export function importClaudeConversation(jsonl: string, sourcePath: string): Uni
     id: `claude:${sessionId}`, harness: "claude", sourcePath, projectPath: string(last.cwd) || string(first.cwd), title: String(title),
     startedAt: string(firstContent.timestamp), updatedAt: string(lastContent.timestamp), messages,
     rawEvents: records.map((raw, i) => ({ id: `claude:${sourcePath}:${i}`, harness: "claude", eventType: string(raw.type), timestamp: string(raw.timestamp), raw: structuredClone(raw) })),
-    providerMetadata: { sessionId, nativeFormat: "claude-code-jsonl", activeChain: true, archivalRecordCount: records.length },
+    providerMetadata: { sessionId, nativeFormat: "claude-code-jsonl", activeChain: true, archivalRecordCount: records.length, tailResume: { recordCount: records.length, contentRecordCount: contentIndex } },
   };
+}
+
+/**
+ * Incremental tail import: convert a batch of complete newline-terminated
+ * lines into messages/raw events with ABSOLUTE record indices derived from
+ * the caller's persisted bases, so ids match what a full reparse produces.
+ * Strict like importClaudeConversation: any unparseable line returns null and
+ * the caller must fall back to a full reparse.
+ */
+export function importClaudeTailRecords(lines: string[], sourcePath: string, baseRecordIndex: number, baseContentIndex: number): TailParseResult | null {
+  const events: TailParseResult["events"] = [];
+  const messages: UniversalMessage[] = [];
+  let recordCount = 0;
+  let contentRecords = 0;
+  let lastTimestamp: string | null = null;
+  let title: string | undefined;
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let record: JsonRecord;
+    try {
+      const value: unknown = JSON.parse(line);
+      if (!isObject(value)) return null;
+      record = value;
+    } catch {
+      return null;
+    }
+    const rawIndex = baseRecordIndex + recordCount++;
+    const timestamp = string(record.timestamp);
+    if (timestamp && (!lastTimestamp || timestamp > lastTimestamp)) lastTimestamp = timestamp;
+    events.push({ id: `claude:${sourcePath}:${rawIndex}`, harness: "claude", eventType: string(record.type), timestamp, raw: structuredClone(record) });
+    if (record.type === "custom-title" && typeof record.customTitle === "string") title = record.customTitle;
+    else if (record.type === "ai-title" && typeof record.aiTitle === "string") title = record.aiTitle;
+    if (!visible(record)) continue;
+    const ordinal = baseContentIndex + contentRecords++;
+    const native = messageOf(record);
+    const content = typeof native.content === "string"
+      ? [{ type: "text" as const, text: native.content }]
+      : Array.isArray(native.content) ? native.content.map(toUniversalBlock) : [];
+    const id = createHash("sha256").update(`${sourcePath}:message:${ordinal}:${record.uuid}`).digest("hex").slice(0, 16);
+    messages.push({
+      id: `claude:${id}`, role: record.type === "assistant" ? "assistant" : "user", timestamp, content,
+      providerMessageId: string(record.uuid), model: typeof native.model === "string" ? native.model : undefined,
+      stopReason: typeof native.stop_reason === "string" ? native.stop_reason : undefined,
+      ...(isObject(native.usage) && typeof native.usage.input_tokens === "number" && typeof native.usage.output_tokens === "number" ? { usage: native.usage as unknown as UniversalMessage["usage"] } : {}),
+      provenance: { harness: "claude", sourcePath, rawIndex, parentId: typeof record.parentUuid === "string" ? record.parentUuid : null },
+      providerHints: { sessionId: record.sessionId, isCompactSummary: record.isCompactSummary, isSidechain: record.isSidechain },
+      providerMetadata: { apiMessageId: native.id }, providerRaw: structuredClone(record),
+    });
+  }
+  return { events, messages, recordCount, contentRecordCount: contentRecords, lastTimestamp, ...(title ? { title } : {}) };
 }
 
 function nativeImage(block: UniversalContentBlock): JsonRecord | null {
