@@ -110,7 +110,11 @@ export class SearchService {
   }
 
   private async semanticSearch(options: SearchOptions): Promise<SearchResult[]> {
-    if (!this.storage || !this.embeddings?.ready || !this.storage.vecAvailable) return [];
+    if (!this.storage || !this.embeddings || !this.storage.vecAvailable) return [];
+    // First semantic query lazily triggers embedding-model load; test stubs may
+    // not implement ensureReady, so fall back to the ready flag alone.
+    if (this.embeddings.ensureReady) await this.embeddings.ensureReady();
+    if (!this.embeddings.ready) return [];
 
     const queryVec = await this.embeddings.embed(options.query);
     const limit = options.limit ?? 20;

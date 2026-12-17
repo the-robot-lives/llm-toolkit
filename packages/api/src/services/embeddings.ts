@@ -6,6 +6,7 @@ export class EmbeddingService {
   private pipeline: Pipeline | null = null;
   private modelName: string;
   private _ready = false;
+  private initPromise: Promise<void> | null = null;
 
   constructor(config?: AppConfig["embedding"]) {
     this.modelName = config?.model ?? "Xenova/all-MiniLM-L6-v2";
@@ -35,8 +36,21 @@ export class EmbeddingService {
     }
   }
 
+  /**
+   * Lazy initialization: kicks off (and memoizes) the model load on first need.
+   * Concurrent callers share a single in-flight load; a failed load is not
+   * retried for the lifetime of the process (matches the eager-failure contract).
+   */
+  async ensureReady(): Promise<boolean> {
+    if (this._ready) return true;
+    if (!this.initPromise) this.initPromise = this.initialize();
+    await this.initPromise;
+    return this._ready;
+  }
+
   async embed(text: string): Promise<Float32Array> {
-    if (!this.pipeline) throw new Error("EmbeddingService not initialized");
+    const ready = await this.ensureReady();
+    if (!ready || !this.pipeline) throw new Error("EmbeddingService not initialized");
     const result = await this.pipeline(text, { pooling: "mean", normalize: true });
     return new Float32Array(result.data);
   }

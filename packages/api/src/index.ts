@@ -4,8 +4,8 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import { serve } from "@hono/node-server";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, extname, join, normalize } from "node:path";
+import { existsSync } from "node:fs";
+import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import type { IndexSource } from "@llm-toolkit/shared";
@@ -14,6 +14,7 @@ import { createConversationRoutes } from "./routes/conversations.ts";
 import { createConversationPortabilityRoutes } from "./routes/conversation-portability.ts";
 import { ConversationPortabilityService } from "./services/conversation-portability.ts";
 import { createSearchRoutes } from "./routes/search.ts";
+import { createStaticAssetRoutes } from "./routes/static-assets.ts";
 import { createDatasetRoutes } from "./routes/datasets.ts";
 import { createConfigRoutes, loadConfig } from "./routes/config.ts";
 import { createIndexRoutes } from "./routes/index-routes.ts";
@@ -124,12 +125,7 @@ app.route("/api/tobor", createToborRoutes(undefined, projectCatalog));
 
 const webDist = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "web", "dist");
 if (existsSync(join(webDist, "index.html"))) {
-  app.get("*", (c) => {
-    if (c.req.path.startsWith("/api")) return c.notFound();
-    const file = consoleAsset(webDist, c.req.path);
-    const body = readFileSync(file.path);
-    return c.body(body, 200, { "Content-Type": file.type });
-  });
+  app.route("/", createStaticAssetRoutes(webDist));
 }
 
 const port = Number(process.env.PORT) || 3100;
@@ -163,11 +159,9 @@ async function start() {
     })
     : Promise.resolve();
 
-  const embeddingsReady = embeddings.initialize().then(() => {
-    if (embeddings.ready) {
-      console.log("Embedding model ready — semantic search enabled");
-    }
-  });
+  // Embedding-model load is lazy: EmbeddingService.ensureReady() initializes on
+  // the first semantic query / embed call (indexer embed phases included), so
+  // startup never blocks on model warmup and semanticReady stays false until then.
 
   // This local console holds OAuth grants. Never expose it on LAN interfaces.
   serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, async () => {
@@ -178,9 +172,8 @@ async function start() {
     if (stats.conversationCount === 0) {
       console.log("No conversations indexed — running initial index...");
       // Listing/scan start immediately so conversations appear without waiting
-      // on the LLM/embedding-model warmup. llmReady/embeddingsReady still run
-      // in parallel; the describe/embed phases self-gate on their readiness
-      // (llmForPass / embeddings.ready guards in the indexer).
+      // on the LLM/embedding-model warmup. llmReady runs in parallel; embedding
+      // init is lazy (first embed call in the embed phases triggers it).
       indexer.indexAll()
         .then((result) => {
           console.log(`Initial index: ${result.indexed} indexed, ${result.errors} errors, ${result.skipped} skipped`);
@@ -189,7 +182,6 @@ async function start() {
           console.error("Initial index failed:", err instanceof Error ? err.message : err);
         });
       void llmReady.catch(() => { /* logged downstream */ });
-      void embeddingsReady.catch(() => { /* logged downstream */ });
     }
 
     if ((process.env.LLM_TOOLKIT_WATCH ?? process.env.CLAUDE_ASSIST_WATCH) !== "false") {
@@ -208,29 +200,3 @@ start().catch((err) => {
 });
 
 export { app, storage, indexer, searchService, llmService };
-
-function consoleAsset(root: string, requestPath: string): { path: string; type: string } {
-  const index = join(root, "index.html");
-  const decoded = decodeURIComponent(requestPath.split("?")[0] ?? "/");
-  const relative = decoded.replace(/^\/+/, "");
-  const candidate = normalize(join(root, relative));
-  if (relative && candidate.startsWith(root) && existsSync(candidate) && statSync(candidate).isFile()) {
-    return { path: candidate, type: contentType(candidate) };
-  }
-  return { path: index, type: "text/html; charset=utf-8" };
-}
-
-function contentType(filePath: string): string {
-  switch (extname(filePath).toLowerCase()) {
-    case ".html": return "text/html; charset=utf-8";
-    case ".js": return "text/javascript; charset=utf-8";
-    case ".css": return "text/css; charset=utf-8";
-    case ".json": return "application/json";
-    case ".svg": return "image/svg+xml";
-    case ".png": return "image/png";
-    case ".ico": return "image/x-icon";
-    case ".woff2": return "font/woff2";
-    case ".map": return "application/json";
-    default: return "application/octet-stream";
-  }
-}
