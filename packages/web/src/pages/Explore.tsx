@@ -1,7 +1,16 @@
-import React, { useEffect, useState } from "react";
+// Explore.tsx — main list/search surface for /, /search, /browse.
+// Owns: query/mode/tag/sort/pagination state, index modal, search readiness gating.
+// Works with: IndexStatusContext (shared /index/status poller), ReadinessGate, useApi hooks.
+// Invariants: harness "all" → undefined filter; while the index warms, search submit
+// queues the typed query in the input and auto-runs once ready; skeleton rows replace
+// the old whole-list "Loading..." swap.
+import React, { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { useConversations, useSearch, useIndexStatus, apiFetch, analyzeConversation, rebuildIndex } from "../hooks/useApi.js";
+import { useConversations, useSearch, apiFetch, analyzeConversation, rebuildIndex } from "../hooks/useApi.js";
 import { useHarness } from "../context/HarnessContext.js";
+import { useIndexStatusLive } from "../context/IndexStatusContext.js";
+import { ReadinessGate } from "../components/ReadinessGate.js";
+import { computeEtaSec } from "../lib/eta.js";
 
 type SortOption = "updated_at" | "started_at" | "message_count" | "title";
 type PreviewMode = "both" | "first" | "last" | "none";
@@ -51,7 +60,25 @@ export function Explore() {
   const harnessFilter = harness === "all" ? undefined : harness;
   const { data: convData, loading: convLoading, refetch: refetchConvs } = useConversations({ sort, limit: pageSize, offset, harness: harnessFilter });
   const { data: searchData, loading: searchLoading, refetch: refetchSearch } = useSearch(query, mode, { harness: harnessFilter });
-  const { data: idxData, refetch: refetchIndex } = useIndexStatus();
+  const { indexStatus, refetch: refetchIndex } = useIndexStatusLive();
+
+  // Search readiness, driven by the shared index-status poller.
+  // FTS is pending while a front-of-pipeline phase (listing/scan) is running;
+  // semantic additionally waits for capabilities.semanticReady when present.
+  const progress = indexStatus?.progress;
+  const capabilities = indexStatus?.capabilities;
+  const searchWarming =
+    indexStatus?.status === "indexing" && (!progress || progress.phase === "listing" || progress.phase === "scan");
+  const semanticWarming = capabilities?.semanticReady != null ? capabilities.semanticReady !== true : searchWarming;
+  const searchGatePending = searchWarming || semanticWarming;
+  const etaSeconds = progress?.phaseStartedAtMs != null
+    ? computeEtaSec({
+        nowMs: Date.now(),
+        phaseStartedAtMs: progress.phaseStartedAtMs,
+        current: progress.current,
+        total: progress.total,
+      })
+    : undefined;
 
   // Load indexing config when the modal opens
   useEffect(() => {
@@ -90,7 +117,6 @@ export function Explore() {
     setAnalyzingId(null);
   };
 
-  const indexStatus = idxData?.data;
   const conversations = convData?.data ?? [];
   const searchResults = searchData?.data ?? [];
   const totalConvos = convData?.meta.total ?? 0;
@@ -117,16 +143,37 @@ export function Explore() {
 
   const paginatedSearchResults = filteredResults.slice((safePage - 1) * pageSize, safePage * pageSize);
 
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    setQuery(inputValue);
+  // While the search gate is pending, keep the user's typed query and run it
+  // once, automatically, when readiness flips to ready.
+  const queuedQueryRef = useRef<string | null>(null);
+
+  const runSearch = (value: string) => {
+    setQuery(value);
     setPage(1);
-    if (inputValue.trim()) {
-      setSearchParams({ q: inputValue, mode });
+    if (value.trim()) {
+      setSearchParams({ q: value, mode });
     } else {
       setSearchParams({});
     }
   };
+
+  const handleSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (searchGatePending) {
+      queuedQueryRef.current = inputValue; // kept in the input; runs when ready
+      return;
+    }
+    runSearch(inputValue);
+  };
+
+  useEffect(() => {
+    if (searchGatePending) return;
+    if (queuedQueryRef.current === null) return;
+    const value = queuedQueryRef.current;
+    queuedQueryRef.current = null;
+    runSearch(value);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchGatePending]);
 
   const clearSearch = () => {
     setInputValue("");
@@ -183,6 +230,14 @@ export function Explore() {
           {c.status !== "active" && (
             <span className="rounded-full bg-surface-active px-2 py-0.5 text-xs text-text-dim shrink-0">{c.status}</span>
           )}
+          {c.enrichment === "listing" && (
+            <span
+              className="rounded-full bg-surface-active px-2 py-0.5 text-xs text-text-dim shrink-0"
+              title="Listing-only metadata — full messages not indexed yet"
+            >
+              (pending)
+            </span>
+          )}
           <button
             onClick={(e) => { e.stopPropagation(); handleAnalyze(c.id); }}
             disabled={analyzingId !== null}
@@ -217,26 +272,36 @@ export function Explore() {
         {inputValue && (
           <button type="button" onClick={clearSearch} className="mr-2 text-xs text-text-dim hover:text-text-muted">Clear</button>
         )}
-        <div className="flex gap-1">
-          <button
-            type="button"
-            onClick={() => setMode("fts")}
-            className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-              mode === "fts" ? "bg-glow text-void" : "bg-surface-active text-text-muted"
-            }`}
-          >
-            Text
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode("semantic")}
-            className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-              mode === "semantic" ? "bg-glow text-void" : "bg-surface-active text-text-muted"
-            }`}
-          >
-            Semantic
-          </button>
-        </div>
+        <ReadinessGate
+          state={searchGatePending ? "pending" : "ready"}
+          blocking={{
+            label: searchWarming
+              ? `Search warming up — ${progress ? `${progress.phase} ${progress.current}/${progress.total}` : "indexing"}`
+              : "Semantic search warming up — embeddings not ready yet",
+            etaSec: searchWarming ? etaSeconds : undefined,
+          }}
+        >
+          <div className="flex gap-1">
+            <button
+              type="button"
+              onClick={() => setMode("fts")}
+              className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                mode === "fts" ? "bg-glow text-void" : "bg-surface-active text-text-muted"
+              }`}
+            >
+              Text
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode("semantic")}
+              className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                mode === "semantic" ? "bg-glow text-void" : "bg-surface-active text-text-muted"
+              }`}
+            >
+              Semantic
+            </button>
+          </div>
+        </ReadinessGate>
       </form>
 
       {/* Stats row */}
@@ -348,7 +413,7 @@ export function Explore() {
       </div>
 
       {/* Loading / empty */}
-      {loading && <p className="text-sm text-text-muted py-4">Loading...</p>}
+      {loading && <ListSkeleton rows={6} />}
 
       {!loading && totalFiltered === 0 && (
         <p className="text-sm text-text-muted py-4">
@@ -501,6 +566,23 @@ function stripToolUse(text: string): string {
   // Strip common tool-use JSON prefixes from message previews
   const cleaned = text.replace(/^\{"type":"tool_use".*?"name":"[^"]*","input":\{.*?\}\}/, "").trim();
   return cleaned || text.slice(0, 100);
+}
+
+function ListSkeleton({ rows = 6 }: { rows?: number }) {
+  return (
+    <div className="space-y-2" data-testid="list-skeleton">
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="rounded-lg border border-border-subtle bg-surface-raised p-4 animate-pulse">
+          <div className="flex items-center gap-3">
+            <div className="h-3 w-16 rounded bg-surface-active" />
+            <div className="h-3 flex-1 max-w-xs rounded bg-surface-active" />
+            <div className="h-3 w-12 rounded bg-surface-active" />
+          </div>
+          <div className="mt-2 h-3 w-2/3 rounded bg-surface-active/70" />
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function ConversationTitle({ title }: { title: string }) {

@@ -22,11 +22,13 @@ import { Commands } from "./pages/Commands.js";
 import { Mcp } from "./pages/Mcp.js";
 import { StyleGuide } from "./pages/StyleGuide.js";
 import { SafetyWatch } from "./pages/SafetyWatch.js";
+import { IndexStatusProvider } from "./context/IndexStatusContext.js";
 
 // <REMOVED UUID HERE> App :: auto-generated pointer for public function App
 export function App() {
   return (
-    <Routes>
+    <IndexStatusProvider>
+      <Routes>
       <Route element={<Layout />}>
         <Route index element={<Explore />} />
         <Route path="search" element={<Explore />} />
@@ -58,6 +60,7 @@ export function App() {
         <Route path="style-guides" element={<StyleGuide />} />
         <Route path="style-guides/:slug" element={<StyleGuide />} />
       </Route>
-    </Routes>
+      </Routes>
+    </IndexStatusProvider>
   );
 }

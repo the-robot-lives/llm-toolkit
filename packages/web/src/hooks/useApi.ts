@@ -70,6 +70,7 @@ interface ConversationsResponse {
     tags: string[];
     firstMessage?: string;
     lastMessage?: string;
+    enrichment?: "full" | "listing";
   }>;
   meta: { total: number; limit: number; offset: number };
 }

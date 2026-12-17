@@ -1,3 +1,9 @@
+// Thread.tsx — single conversation view (header metadata, tags, actions, messages).
+// Owns: meta/records loading, in-thread find, listing-only polling.
+// Works with: apiFetch, MarkdownView.
+// Invariant: when meta.enrichment === "listing", poll /messages every 5s and stop on
+// first non-empty payload; show the "messages arrive when indexing reaches this file"
+// placeholder until then.
 import React, { useState, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { apiFetch } from "../hooks/useApi.js";
@@ -46,6 +52,7 @@ interface ConversationMeta {
   status: string;
   tags: string[];
   sourcePath: string;
+  enrichment?: string;
 }
 
 // <REMOVED UUID HERE> Thread :: auto-generated pointer for public function Thread
@@ -85,6 +92,34 @@ export function Thread() {
         setLoading(false);
       });
   }, [id]);
+
+  // Listing-only conversations: messages land when indexing reaches this
+  // file. Poll /messages every 5s until the first non-empty result, then stop.
+  const isListingOnly = meta?.enrichment === "listing";
+  useEffect(() => {
+    if (!id || !isListingOnly) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const res = await apiFetch<{ data: StoredMessage[] | null }>(`/conversations/${id}/messages`);
+        const data = res?.data ?? [];
+        if (cancelled) return;
+        if (data.length > 0) {
+          setRecords(data.map((message, index) => normalizeStoredMessage(message, `${id}:${index}`)));
+          return; // first non-empty result stops the poller
+        }
+      } catch {
+        // transient fetch failure — keep polling
+      }
+      if (!cancelled) timer = setTimeout(poll, 5000);
+    };
+    timer = setTimeout(poll, 5000);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [id, isListingOnly]);
 
   const handleClone = () => { if (id) navigate(`/thread/${id}/continue`); };
 
@@ -446,9 +481,19 @@ export function Thread() {
         ))}
       </div>
 
-      <p className="py-6 text-center text-xs text-text-dim">
-        End of thread &middot; {records.length} messages
-      </p>
+      {records.length === 0 && isListingOnly ? (
+        <div
+          className="rounded-lg border border-dashed border-border-subtle bg-surface-raised p-8 text-center"
+          data-testid="pending-messages"
+        >
+          <p className="text-sm text-text-muted">Messages arrive when indexing reaches this file</p>
+          <p className="mt-1 text-xs text-text-dim">Checking every 5 seconds…</p>
+        </div>
+      ) : (
+        <p className="py-6 text-center text-xs text-text-dim">
+          End of thread &middot; {records.length} messages
+        </p>
+      )}
     </div>
   );
 }
@@ -774,6 +819,31 @@ function safeText(content: ContentBlock["content"]): string {
     return content.map((c) => c.text ?? "").join("\n");
   }
   return JSON.stringify(content, null, 2);
+}
+
+interface StoredMessage {
+  conversationId: string;
+  role: string;
+  content: string;
+  timestamp: string;
+}
+
+/**
+ * /messages returns flat StoredMessage rows (indexed messages only —
+ * non-empty exactly when indexing has reached this conversation), while this
+ * page renders the ThreadRecord shape used by /thread. Normalize like the
+ * API does for non-claude harnesses in /thread.
+ */
+function normalizeStoredMessage(message: StoredMessage, uuid: string): ThreadRecord {
+  return {
+    type: message.role === "assistant" ? "assistant" : "user",
+    uuid,
+    timestamp: message.timestamp,
+    message: {
+      role: message.role,
+      content: message.content,
+    },
+  };
 }
 
 function contentHasMarkdown(content: string | ContentBlock[]): boolean {
