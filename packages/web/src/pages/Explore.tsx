@@ -48,8 +48,9 @@ export function Explore() {
   }, [harness]);
 
   // Server-side pagination
-  const { data: convData, loading: convLoading, refetch: refetchConvs } = useConversations({ sort, limit: pageSize, offset, harness });
-  const { data: searchData, loading: searchLoading, refetch: refetchSearch } = useSearch(query, mode, { harness });
+  const harnessFilter = harness === "all" ? undefined : harness;
+  const { data: convData, loading: convLoading, refetch: refetchConvs } = useConversations({ sort, limit: pageSize, offset, harness: harnessFilter });
+  const { data: searchData, loading: searchLoading, refetch: refetchSearch } = useSearch(query, mode, { harness: harnessFilter });
   const { data: idxData, refetch: refetchIndex } = useIndexStatus();
 
   // Load indexing config when the modal opens

@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 
-export type AgentHarness = "claude" | "codex" | "gemini" | "other";
+export type AgentHarness = "all" | "claude" | "codex" | "gemini" | "grok" | "agy" | "other";
+
+export const HARNESS_OPTIONS: AgentHarness[] = ["all", "claude", "codex", "gemini", "grok", "agy", "other"];
 
 interface HarnessContextValue {
   harness: AgentHarness;
@@ -53,7 +55,7 @@ export function useHarness(): HarnessContextValue {
 }
 
 function isAgentHarness(value: string | null): value is AgentHarness {
-  return value === "claude" || value === "codex" || value === "gemini" || value === "other";
+  return HARNESS_OPTIONS.includes(value as AgentHarness);
 }
 
 function readStoredHarness(): string | null {

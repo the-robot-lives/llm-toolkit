@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Outlet, NavLink, useNavigate } from "react-router-dom";
-import { HarnessProvider, useHarness, type AgentHarness } from "../context/HarnessContext.js";
+import { HarnessProvider, useHarness, HARNESS_OPTIONS } from "../context/HarnessContext.js";
 import { getHostWindow, isNativeMacHost } from "../hostBridge.js";
 
 const navGroups = [
@@ -72,7 +72,7 @@ function LayoutShell() {
       <header className="flex h-14 shrink-0 items-center border-b border-border-subtle bg-canvas px-5">
         <span className="font-mono text-sm font-medium text-glow tracking-wide">agent-watch-dog</span>
         <div className="ml-6 flex h-8 items-center rounded-md border border-border-subtle bg-void p-0.5">
-          {(["claude", "codex", "gemini", "other"] as AgentHarness[]).map((item) => (
+          {HARNESS_OPTIONS.map((item) => (
             <button
               key={item}
               type="button"
