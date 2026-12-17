@@ -1,32 +1,24 @@
-import { importGeminiConversation } from "./native/gemini.ts";
-import { decodeGrokProjectPath, importGrokConversation, readGrokListingEntry } from "./native/grok.ts";
-import { importAgyConversation, readAgyListings } from "./native/agy.ts";
-import { importClaudeConversation } from "./native/claude.ts";
-import { importCodexConversation } from "./native/codex.ts";
-import { classifyJsonlLine, isContentRecordType, isTailResumeHarness, parseTailRecords, splitCompleteLines } from "./native/tail.ts";
+import { readGrokListingEntry, decodeGrokProjectPath } from "./native/grok.ts";
+import { readAgyListings } from "./native/agy.ts";
+import { classifyJsonlLine, isContentRecordType, isTailResumeHarness, parseTailRecords, splitCompleteLines, type TailParseResult } from "./native/tail.ts";
+import { parseHarnessFile, isPendingHarness, universalToSearchMessage, decodeProjectPath, resolveEncodedSegments, type ParsedConversation, type ParsedMessage } from "./native/parse-file.ts";
+import { ParsePool, defaultParsePoolSize } from "./native/parse-pool.ts";
 // 〚📁:4b2c3249-a37a-5486-a806-6fc7634583f1〛 IndexerService :: JSONL scan to raw/universal/flat layers + two-tier LLM enrichment.
 
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
-  extractTextContent,
-  isAssistantMessage,
   isCustomTitle,
-  isUserMessage,
   parseJsonlFile,
-  type AssistantMessage,
   type BaseRecord,
   type CustomTitleRecord,
-  type UserMessage,
 } from "@llm-toolkit/shared";
 import type {
   AgentHarness,
   IndexSource,
   RawTranscriptEvent,
-  UniversalContentBlock,
   UniversalMessage,
-  UniversalRole,
 } from "@llm-toolkit/shared";
 import { StorageService, type ConversationWorkItem, type StoredMessage } from "./storage.ts";
 import type { EmbeddingService } from "./embeddings.ts";
@@ -67,36 +59,6 @@ interface PendingConversation {
   description?: string;
 }
 
-interface ParsedMessage {
-  role: string;
-  content: string;
-  timestamp: string;
-}
-
-interface ParsedConversation {
-  id?: string;
-  projectPath?: string;
-  startedAt: string;
-  updatedAt: string;
-  title?: string;
-  messages: ParsedMessage[];
-  universalMessages: UniversalMessage[];
-  rawEvents: RawTranscriptEvent[];
-  providerMetadata?: Record<string, unknown>;
-}
-
-interface CodexRecord {
-  timestamp?: string;
-  type?: string;
-  payload?: {
-    id?: string;
-    cwd?: string;
-    type?: string;
-    role?: string;
-    content?: unknown;
-  };
-}
-
 interface WorkExtractionMessage {
   index: number;
   role: string;
@@ -130,13 +92,17 @@ export class IndexerService {
   private phaseAccum: Record<string, number> = {};
   private lastRunDurations: Record<string, number> = {};
   private indexingDefaults = { preferLocal: true, deepWindowDays: 14 };
+  /** Lazily created worker pool; null when never used or after dispose(). */
+  private parsePool: ParsePool | null = null;
+  private parsePoolSize: number;
 
-  constructor(storage: StorageService, indexSources: Array<string | IndexSource> = [], embeddings?: EmbeddingService, llm?: LlmService, options?: { debounceMs?: number }) {
+  constructor(storage: StorageService, indexSources: Array<string | IndexSource> = [], embeddings?: EmbeddingService, llm?: LlmService, options?: { debounceMs?: number; parseWorkers?: number }) {
     this.storage = storage;
     this.embeddings = embeddings ?? null;
     this.llm = llm ?? null;
     this.indexSources = normalizeIndexSources(indexSources);
     this.debounceMs = options?.debounceMs ?? 2000;
+    this.parsePoolSize = options?.parseWorkers ?? defaultParsePoolSize();
   }
 
   getSources(): IndexSource[] { return this.indexSources.map((source) => ({ ...source })); }
@@ -534,14 +500,50 @@ export class IndexerService {
     return { ok: true, items };
   }
 
-  async indexFile(filePath: string, source?: IndexSource, opts?: { force?: boolean; collect?: PendingConversation[] }): Promise<void> {
+  async indexFile(filePath: string, source?: IndexSource, opts?: { force?: boolean; collect?: PendingConversation[]; contentHash?: string }): Promise<void> {
     const resolvedSource = source ?? this.sourceForFile(filePath) ?? { harness: "claude", path: dirname(filePath), format: "jsonl" };
     if (isTailResumeHarness(resolvedSource.harness) && !opts?.force) {
       if (await this.tryIndexTail(filePath, resolvedSource.harness, opts)) return;
     }
-    const parsed = parseHarnessFile(resolvedSource.harness, filePath);
+    const workerParsed = await this.parseFileOffMain(resolvedSource.harness, filePath);
+    const parsed = workerParsed.parsed;
+    if (workerParsed.contentHash) opts = { ...opts, contentHash: workerParsed.contentHash };
     await this.indexParsedFile(parsed, filePath, resolvedSource.harness, opts);
     if (parsed) await this.recordResumeState(filePath, parsed);
+  }
+
+  /** Parse pool access — lazily created, reused across files. */
+  protected get pool(): ParsePool {
+    if (!this.parsePool) this.parsePool = new ParsePool({ size: this.parsePoolSize });
+    return this.parsePool;
+  }
+
+  /**
+   * Off-main parse with guaranteed fallback: any worker failure (crash, timeout,
+   * spawn failure, shutdown) resolves null and the caller re-runs the identical
+   * main-thread implementation from parse-file.ts, so a worker problem never loses a file.
+   */
+  private async parseFileOffMain(harness: AgentHarness, filePath: string): Promise<{ parsed: ParsedConversation | null; contentHash?: string }> {
+    // Stubbed harnesses only console.warn and return null — trivial work, no reason
+    // to pay worker round-trip cost; also keeps their warnings on the main thread
+    // where callers/tests observe them.
+    if (isPendingHarness(harness)) return { parsed: parseHarnessFile(harness, filePath) };
+    try {
+      const result = await this.pool.parseFile(harness, filePath);
+      if (result) return { parsed: result.parsed, contentHash: result.contentHash ?? undefined };
+    } catch (err) {
+      console.warn(`Worker parse failed for ${basename(filePath)}: ${err instanceof Error ? err.message : err}`);
+    }
+    return { parsed: parseHarnessFile(harness, filePath) };
+  }
+
+  /** Dispose watcher + worker pool so the process can exit cleanly (macOS stop path). */
+  async dispose(): Promise<void> {
+    await this.stopWatch();
+    if (this.parsePool) {
+      await this.parsePool.destroy();
+      this.parsePool = null;
+    }
   }
 
   async watch(): Promise<void> {
@@ -651,10 +653,9 @@ export class IndexerService {
     parsed: ParsedConversation | null,
     filePath: string,
     harness: AgentHarness,
-    opts?: { force?: boolean; collect?: PendingConversation[] },
+    opts?: { force?: boolean; collect?: PendingConversation[]; contentHash?: string },
   ): Promise<void> {
     if (!parsed || parsed.messages.length === 0) return;
-
     const conversationId = parsed.id ?? StorageService.generateId(filePath, parsed.startedAt, harness);
     const projectPath = parsed.projectPath ?? decodeProjectPath(dirname(filePath));
     const title = parsed.title ?? generateTitleFromMessages(parsed.messages);
@@ -675,7 +676,8 @@ export class IndexerService {
       content: message.content,
       timestamp: message.timestamp,
     }));
-    const contentHash = createHash("sha256").update(messages.map((m) => m.content).join("\u0000")).digest("hex");
+    // Worker path supplies the hash; main-thread fallback computes it here (same formula).
+    const contentHash = opts?.contentHash ?? createHash("sha256").update(messages.map((m) => m.content).join("\u0000")).digest("hex");
 
     const existing = await this.storage.getConversation(conversationId);
     const unchanged = !opts?.force && !!existing && existing.contentHash === contentHash;
@@ -823,19 +825,38 @@ export class IndexerService {
         await this.storage.deleteSourceResume(filePath);
         return false;
       }
-      const buffer = Buffer.alloc(stat.size - resume.byteOffset);
-      const fd = openSync(filePath, "r");
-      try {
-        readSync(fd, buffer, 0, buffer.length, resume.byteOffset);
-      } finally {
-        closeSync(fd);
-      }
-      const { lines, newOffset } = splitCompleteLines(buffer, resume.byteOffset);
-      if (lines.length === 0) return true;
-      const tail = parseTailRecords(harness, lines, filePath, resume.recordCount, resume.contentRecordCount);
-      if (!tail) {
+      // CPU-heavy tail read+split+parse runs off-main in a worker. Parse-level
+      // fallback (strict harness hit an unparseable line → full reparse) and
+      // infra failure (worker crash/timeout) degrade to the identical main-thread
+      // implementation, so the file is never lost.
+      let tail: TailParseResult;
+      let newOffset: number;
+      const workerOutcome = await this.pool.parseTail(harness, filePath, resume.byteOffset, IndexerService.MAX_TAIL_BYTES, resume.recordCount, resume.contentRecordCount);
+      if (workerOutcome === null) {
+        // Infra failure — identical work on the main thread.
+        const buffer = Buffer.alloc(stat.size - resume.byteOffset);
+        const fd = openSync(filePath, "r");
+        try {
+          readSync(fd, buffer, 0, buffer.length, resume.byteOffset);
+        } finally {
+          closeSync(fd);
+        }
+        const { lines, newOffset: mainOffset } = splitCompleteLines(buffer, resume.byteOffset);
+        if (lines.length === 0) return true;
+        const mainTail = parseTailRecords(harness, lines, filePath, resume.recordCount, resume.contentRecordCount);
+        newOffset = mainOffset;
+        if (!mainTail) {
+          await this.storage.deleteSourceResume(filePath);
+          return false;
+        }
+        tail = mainTail;
+      } else if (workerOutcome.kind === "fallback") {
         await this.storage.deleteSourceResume(filePath);
         return false;
+      } else {
+        tail = workerOutcome.result;
+        newOffset = workerOutcome.result.newOffset;
+        if (tail.recordCount === 0) return true; // nothing complete to index yet
       }
       const conversation = await this.storage.getConversationBySourcePath(filePath);
       if (!conversation) {
@@ -1259,275 +1280,6 @@ function listingTextFrom(value: unknown): string {
   return parts.join(" ").trim();
 }
 
-function parseHarnessFile(harness: AgentHarness, filePath: string): ParsedConversation | null {
-  switch (harness) {
-    case "claude":
-      return parseClaudeFile(filePath);
-    case "codex":
-      return parseCodexFile(filePath);
-    case "gemini": {
-      const thread = importGeminiConversation(readFileSync(filePath, "utf-8"), filePath);
-      return { startedAt: thread.startedAt, updatedAt: thread.updatedAt, projectPath: thread.projectPath, title: thread.title, messages: thread.messages.map(universalToSearchMessage), universalMessages: thread.messages, rawEvents: thread.rawEvents ?? [], providerMetadata: thread.providerMetadata };
-    }
-    case "grok": {
-      const thread = importGrokConversation(readFileSync(filePath, "utf-8"), filePath);
-      return { startedAt: thread.startedAt, updatedAt: thread.updatedAt, projectPath: thread.projectPath, title: thread.title, id: thread.id, messages: thread.messages.map(universalToSearchMessage), universalMessages: thread.messages, rawEvents: thread.rawEvents ?? [], providerMetadata: thread.providerMetadata };
-    }
-    case "agy":
-      return parseAgyFile(filePath);
-    case "opencode":
-    case "aider":
-    case "other":
-      return parsePendingHarnessFile(harness, filePath);
-  }
-}
-
-function parseAgyFile(filePath: string): ParsedConversation | null {
-  const thread = importAgyConversation(filePath);
-  return {
-    id: thread.id,
-    startedAt: thread.startedAt,
-    updatedAt: thread.updatedAt,
-    projectPath: thread.projectPath,
-    title: thread.title,
-    messages: thread.messages.map(universalToSearchMessage),
-    universalMessages: thread.messages,
-    rawEvents: thread.rawEvents ?? [],
-    providerMetadata: thread.providerMetadata,
-  };
-}
-
-function parsePendingHarnessFile(harness: AgentHarness, _filePath: string): ParsedConversation | null {
-  // TODO(agent-watch-dog): validate real transcripts before implementing this
-  // importer. Gemini, OpenCode, Aider, and user-defined "other" sources should
-  // preserve raw provider events and normalize into UniversalMessage records
-  // only after sample transcript formats are captured.
-  console.warn(`${harness} transcript import is stubbed until real transcript samples are available`);
-  return null;
-}
-
-function parseClaudeFile(filePath: string): ParsedConversation | null {
-  const thread = importClaudeConversation(readFileSync(filePath, "utf-8"), filePath);
-  return {
-    startedAt: thread.startedAt, updatedAt: thread.updatedAt, projectPath: thread.projectPath || decodeProjectPath(dirname(filePath)), title: thread.title,
-    messages: thread.messages.map(universalToSearchMessage), universalMessages: thread.messages, rawEvents: thread.rawEvents ?? [], providerMetadata: thread.providerMetadata,
-  };
-}
-
-function parseCodexFile(filePath: string): ParsedConversation | null {
-  // Indexing is a cheap physical-file view. Format/clone uses readCodexConversation
-  // to materialize referenced/paginated visible history before exporting it.
-  const thread = importCodexConversation(readFileSync(filePath, "utf-8"), filePath);
-  const sessionId = typeof thread.providerMetadata?.sessionId === "string" ? thread.providerMetadata.sessionId : thread.id.replace(/^codex:/, "");
-  return {
-    id: `codex:${sessionId}`, startedAt: thread.startedAt, updatedAt: thread.updatedAt, projectPath: thread.projectPath,
-    title: loadCodexTitle(filePath, sessionId) ?? thread.title,
-    messages: thread.messages.map(universalToSearchMessage), universalMessages: thread.messages, rawEvents: thread.rawEvents ?? [], providerMetadata: thread.providerMetadata,
-  };
-}
-
-function extractCodexContent(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((block) => {
-      if (!block || typeof block !== "object") return "";
-      const typed = block as Record<string, unknown>;
-      if (typeof typed.text === "string") return typed.text;
-      return "";
-    })
-    .filter(Boolean)
-    .join("\n");
-}
-
-function claudeRecordToUniversalMessage(record: UserMessage | AssistantMessage, sourcePath: string, rawIndex: number): UniversalMessage {
-  const role: UniversalRole = record.type === "assistant" ? "assistant" : "user";
-  const content = record.type === "assistant"
-    ? record.message.content.map((block) => claudeBlockToUniversal(block))
-    : claudeUserContentToUniversal(record.message.content);
-
-  return {
-    id: scopedUniversalMessageId("claude", sourcePath, rawIndex, record.uuid),
-    role,
-    timestamp: record.timestamp ?? "",
-    content,
-    providerMessageId: record.uuid,
-    model: record.type === "assistant" ? record.message.model : undefined,
-    stopReason: record.type === "assistant" ? record.message.stop_reason : undefined,
-    usage: record.type === "assistant" ? record.message.usage : undefined,
-    provenance: {
-      harness: "claude",
-      sourcePath,
-      rawIndex,
-      parentId: record.parentUuid,
-    },
-    providerHints: {
-      sessionId: record.sessionId,
-      isSidechain: record.isSidechain,
-    },
-    providerRaw: record,
-  };
-}
-
-function claudeUserContentToUniversal(content: string | Array<Record<string, unknown>>): UniversalContentBlock[] {
-  if (typeof content === "string") return [{ type: "text", text: content }];
-  return content.map((block) => claudeBlockToUniversal(block));
-}
-
-function claudeBlockToUniversal(block: Record<string, unknown>): UniversalContentBlock {
-  switch (block.type) {
-    case "text":
-      return { type: "text", text: stringOrEmpty(block.text), providerType: "text", providerRaw: block };
-    case "thinking":
-      return {
-        type: "thinking",
-        thinking: stringOrEmpty(block.thinking),
-        signature: stringOrUndefined(block.signature),
-        providerType: "thinking",
-        providerRaw: block,
-      };
-    case "tool_use":
-      return {
-        type: "tool_use",
-        toolCallId: stringOrEmpty(block.id),
-        name: stringOrEmpty(block.name),
-        input: objectOrEmpty(block.input),
-        providerType: "tool_use",
-        providerRaw: block,
-      };
-    case "tool_result":
-      return {
-        type: "tool_result",
-        toolCallId: stringOrEmpty(block.tool_use_id),
-        content: typeof block.content === "string" ? block.content : JSON.stringify(block.content ?? ""),
-        isError: typeof block.is_error === "boolean" ? block.is_error : undefined,
-        providerType: "tool_result",
-        providerRaw: block,
-      };
-    default:
-      return { type: "unknown", raw: block, providerType: typeof block.type === "string" ? block.type : undefined, providerRaw: block };
-  }
-}
-
-function codexRecordToUniversalMessage(record: CodexRecord, sourcePath: string, rawIndex: number): UniversalMessage {
-  const role = normalizeRole(record.payload?.role);
-  return {
-    id: `${sourcePath}:${rawIndex}`,
-    role,
-    timestamp: record.timestamp ?? "",
-    content: codexContentToUniversal(record.payload?.content),
-    provenance: {
-      harness: "codex",
-      sourcePath,
-      rawIndex,
-    },
-    providerHints: {
-      payloadType: record.payload?.type,
-    },
-    providerRaw: record,
-  };
-}
-
-function codexContentToUniversal(content: unknown): UniversalContentBlock[] {
-  if (typeof content === "string") return [{ type: "text", text: content }];
-  if (!Array.isArray(content)) return [];
-  return content.map((block) => {
-    if (!block || typeof block !== "object") {
-      return { type: "unknown", raw: block } satisfies UniversalContentBlock;
-    }
-    const typed = block as Record<string, unknown>;
-    switch (typed.type) {
-      case "input_text":
-      case "output_text":
-      case "text":
-        return { type: "text", text: stringOrEmpty(typed.text), providerType: String(typed.type), providerRaw: typed };
-      default:
-        return { type: "unknown", raw: typed, providerType: typeof typed.type === "string" ? typed.type : undefined, providerRaw: typed };
-    }
-  });
-}
-
-function universalToSearchMessage(message: UniversalMessage): ParsedMessage {
-  return {
-    role: message.role,
-    content: universalContentToText(message.content),
-    timestamp: message.timestamp,
-  };
-}
-
-function universalContentToText(blocks: UniversalContentBlock[]): string {
-  return blocks
-    .map((block) => {
-      switch (block.type) {
-        case "text":
-          return block.text;
-        case "thinking":
-          return block.thinking;
-        case "tool_use":
-          return JSON.stringify({ tool_use: block.name, input: block.input });
-        case "tool_result":
-          return typeof block.content === "string" ? block.content : universalContentToText(block.content);
-        case "audio":
-          return block.transcript ?? "";
-        case "document":
-          return block.text ?? "";
-        default:
-          return "";
-      }
-    })
-    .filter(Boolean)
-    .join("\n");
-}
-
-function rawEventFromRecord(harness: AgentHarness, raw: unknown, sourcePath: string, index: number): RawTranscriptEvent {
-  const typed = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
-  const timestamp = typeof typed.timestamp === "string" ? typed.timestamp : new Date(0).toISOString();
-  const eventType = typeof typed.type === "string" ? typed.type : "unknown";
-  return {
-    id: StorageService.generateId(sourcePath, `${timestamp}:${index}:${eventType}`, harness),
-    timestamp,
-    harness,
-    eventType,
-    raw,
-  };
-}
-
-function scopedUniversalMessageId(harness: AgentHarness, sourcePath: string, rawIndex: number, providerMessageId: string): string {
-  return `${harness}:${StorageService.generateId(sourcePath, `message:${rawIndex}:${providerMessageId}`, harness)}`;
-}
-
-function normalizeRole(role: unknown): UniversalRole {
-  if (role === "system" || role === "developer" || role === "user" || role === "assistant" || role === "tool") {
-    return role;
-  }
-  return "user";
-}
-
-function loadCodexTitle(filePath: string, sessionId: string): string | null {
-  const root = findCodexRoot(filePath);
-  if (!root) return null;
-  const indexPath = join(root, "session_index.jsonl");
-  if (!existsSync(indexPath)) return null;
-  try {
-    for (const line of readFileSync(indexPath, "utf-8").split("\n")) {
-      if (!line.trim()) continue;
-      const row = JSON.parse(line) as { id?: string; thread_name?: string };
-      if (row.id === sessionId && row.thread_name) return row.thread_name;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function findCodexRoot(filePath: string): string | null {
-  let current = dirname(filePath);
-  while (current && current !== dirname(current)) {
-    if (basename(current) === ".codex") return current;
-    current = dirname(current);
-  }
-  return null;
-}
 
 /** Harness-aware source discovery: each provider stores transcripts differently. */
 function findSourceFiles(source: IndexSource): string[] {
@@ -1595,60 +1347,8 @@ function findJsonlFiles(dir: string): string[] {
   return results;
 }
 
-/**
- * Decode a Claude Code encoded directory name back to a real filesystem path.
- *
- * Claude Code encodes /Users/foo/noizu-infra as -Users-foo-noizu-infra,
- * which is ambiguous: -noizu-infra could mean /noizu/infra or /noizu-infra.
- *
- * Resolution: greedy left-to-right, preferring hyphenated directory names
- * (literal hyphens) over nested directories at each step. Falls back to
- * treating hyphens as path separators when neither exists.
- */
-function decodeProjectPath(dirPath: string): string {
-  const dirName = basename(dirPath);
-  if (!dirName.startsWith("-")) return dirName;
-
-  const segments = dirName.slice(1).split("-");
-  if (segments.length === 0) return "/";
-
-  return resolveEncodedSegments(segments);
-}
-
-function resolveEncodedSegments(segments: string[]): string {
-  let resolved = "/";
-  let i = 0;
-
-  while (i < segments.length) {
-    let matched = false;
-    for (let end = segments.length; end > i + 1; end--) {
-      const candidate = segments.slice(i, end).join("-");
-      const candidatePath = join(resolved, candidate);
-      if (existsSync(candidatePath)) {
-        resolved = candidatePath;
-        i = end;
-        matched = true;
-        break;
-      }
-    }
-
-    if (!matched) {
-      resolved = join(resolved, segments[i]);
-      i++;
-    }
-  }
-
-  return resolved;
-}
-
 export { decodeProjectPath, resolveEncodedSegments };
 
-function generateTitle(records: (UserMessage | AssistantMessage)[]): string {
-  const firstUser = records.find((r): r is UserMessage => r.type === "user");
-  if (!firstUser) return "Untitled conversation";
-
-  return truncateTitle(extractTitleText(extractTextContent(firstUser)));
-}
 
 function generateTitleFromMessages(messages: ParsedMessage[]): string {
   const firstUser = messages.find((message) => message.role === "user");
@@ -1672,21 +1372,4 @@ function extractTitleText(text: string): string {
 function truncateTitle(title: string): string {
   if (title.length <= 80) return title;
   return title.slice(0, 77) + "...";
-}
-
-function stringOrNull(value: unknown): string | null {
-  return typeof value === "string" ? value : null;
-}
-
-function stringOrUndefined(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function stringOrEmpty(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-function objectOrEmpty(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return value as Record<string, unknown>;
 }

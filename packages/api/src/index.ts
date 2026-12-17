@@ -199,4 +199,21 @@ start().catch((err) => {
   process.exit(1);
 });
 
+// Clean shutdown: stop the watcher and tear down the parse worker pool so no
+// worker threads dangle (the macOS app stop path needs the process to fully exit).
+let shuttingDown = false;
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`\n${signal} received — shutting down...`);
+  try {
+    await indexer.dispose();
+  } catch (err) {
+    console.error("Indexer dispose failed:", err instanceof Error ? err.message : err);
+  }
+  process.exit(0);
+}
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+
 export { app, storage, indexer, searchService, llmService };
