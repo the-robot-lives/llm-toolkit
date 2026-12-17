@@ -1,5 +1,7 @@
 # Schema — SQLite database detail
 
+<!-- 〚📁:𓶸𓣛𔙃𓌘〛 SQLite Database Schema Reference :: Column-level reference for the llm-toolkit SQLite database. -->
+
 Column-level reference for `~/.llm-toolkit/llm-toolkit.db`. Source of truth:
 [`packages/api/src/services/storage.ts`](../../packages/api/src/services/storage.ts)
 (idempotent boot DDL + `PRAGMA table_info` column-add migrations). ERDs, table

@@ -1,5 +1,7 @@
 # packages/shared — Shared Types and Parsers
 
+<!-- 〚📁:𓉎𓻘𔔜𓋱〛 packages shared Layout :: Shared types, JSONL parsers, and ensureApi used by api, cli, and web. -->
+
 Types, JSONL parsers, and `ensureApi()` used by api, cli, and web.
 
 ```

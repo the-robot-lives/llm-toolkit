@@ -1,5 +1,7 @@
 # Data Flow
 
+<!-- 〚📁:𓫭𓡶𔑎𔋄〛 Data Flow Architecture :: Indexing pipeline and query flow diagrams. -->
+
 ## Indexing pipeline
 
 ```mermaid

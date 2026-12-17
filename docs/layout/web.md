@@ -1,5 +1,7 @@
 # packages/web — Browser UI
 
+<!-- 〚📁:𓲤𓃀𓚚𓘰〛 packages web Layout :: Vite + React + Tailwind SPA layout. -->
+
 Vite + React + Tailwind SPA. Browser talks to `:3100` via Vite proxy in dev; the Mac host loads the API-served `dist`.
 
 ```

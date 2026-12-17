@@ -1,5 +1,7 @@
 # Data Stores
 
+<!-- 〚📁:𓯧𔒆𓳚𔘩〛 Threats Data Stores :: Trust boundary: API process to files at rest; index DB sensitivity. -->
+
 Trust boundary: the API process → files at rest that outlive it and are read by things other than this tool (backups, sync agents, other local users, future sessions).
 
 ## Index DB — sensitive at rest (T-013)

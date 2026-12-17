@@ -1,5 +1,7 @@
 # Threat Model — Summary
 
+<!-- 〚📁:𔂲𔑔𓜧𓑷〛 Threat Model Summary :: Condensed threat model: bind scope, write surface, crown jewels. -->
+
 Single-user local tool with an **unauthenticated loopback API** (binds
 `127.0.0.1` since the OAuth-console hardening — LAN exposure closed) whose
 write surface reaches agent-trusted files: harness MCP configs

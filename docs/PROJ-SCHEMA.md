@@ -1,5 +1,7 @@
 # Project Schema
 
+<!-- 〚📁:𔅐𓅉𔑩𓊷〛 llm-toolkit Project Schema :: Data and configuration reference: SQLite persistence, derived index, settings and harness stores. -->
+
 Data & configuration reference for llm-toolkit. **Persistence layer = a single SQLite
 database** (not a client/server SQL DB — there is no Liquibase/Postgres; migrations are
 code-level `CREATE TABLE IF NOT EXISTS` + `PRAGMA table_info` column-adds in

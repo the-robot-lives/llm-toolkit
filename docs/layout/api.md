@@ -1,5 +1,7 @@
 # packages/api — REST API Server
 
+<!-- 〚📁:𓘉𔙋𓌠𓿯〛 packages api Layout :: REST API server package layout: routes, services, native provider adapters. -->
+
 Hono server: lists/indexes/searches conversations (SQLite + FTS5 + sqlite-vec) across agent
 harnesses (claude, codex, gemini, grok, agy), imports/exports portable conversations, symlinks
 SKILL.md packages, and serves Claude project-memory CRUD (Rust `claude-memory` napi) plus

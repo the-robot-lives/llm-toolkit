@@ -1,5 +1,7 @@
 # Local API Perimeter
 
+<!-- 〚📁:𓿈𔐶𓤼𔘚〛 Threats Local API Perimeter :: Trust boundary: local processes and browser pages vs the loopback API. -->
+
 Trust boundary: other processes and browser contexts on the **same host** vs. the API process. Since the bind fix, the LAN is out by construction; the perimeter question is what any local process — or any web page loaded in a local browser — can do against `127.0.0.1:3100`.
 
 ## Bind scope (T-001 — closed)

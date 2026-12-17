@@ -1,5 +1,7 @@
 # Storage Architecture
 
+<!-- 〚📁:𓳮𓧾𓬗𓷋〛 Storage Architecture :: SQLite storage architecture: data dir resolution, WAL, index tiers. -->
+
 ## Database
 
 Single SQLite file at `~/.llm-toolkit/llm-toolkit.db` (configurable via `LLM_TOOLKIT_DATA_DIR`; legacy `CLAUDE_ASSIST_DATA_DIR` accepted).

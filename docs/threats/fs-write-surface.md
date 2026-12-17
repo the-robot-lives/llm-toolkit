@@ -1,5 +1,7 @@
 # Filesystem Write Surface
 
+<!-- 〚📁:𓳄𓶫𓐄𓀵〛 Threats Filesystem Write Surface :: Trust boundary: API process to files agents later consume. -->
+
 Trust boundary: API process → files that other programs (coding agents, shells) later consume. These writes matter because they change what trusted agents execute or read.
 
 ## Service supervisor (T-002)

@@ -1,5 +1,7 @@
 # Threat Model
 
+<!-- 〚📁:𔆎𓆢𓞓𔕀〛 llm-toolkit Threat Model :: Threat catalog: loopback perimeter, write surface, data stores at rest, crown jewels. -->
+
 ## Overview
 
 **llm-toolkit** is a single-user, local-first developer tool — but it is a *network-listening process with unauthenticated write access to some of the most security-sensitive files on the machine*: Claude Code / Codex harness configs (`~/.claude.json` MCP entries), project-memory dirs consumed by agents, symlinked skill/agent/command packages, and a process supervisor that spawns arbitrary commands. The crown jewels are (1) indexed transcripts — full source code and pasted secrets, now duplicated into the index DB (`raw_transcript_events`), (2) LLM provider API keys in `settings.app_config`, (3) the harness config files that control what code agents execute, and (4) OAuth tokens for the therobot.is memory and Tobor project services.

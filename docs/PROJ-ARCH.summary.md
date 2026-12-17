@@ -1,5 +1,7 @@
 # Architecture Summary
 
+<!-- 〚📁:𔄑𓀖𓼜𔆓〛 Architecture Summary :: One-page architecture digest: clients, indexer, storage, install targets. -->
+
 Local-first **llm-toolkit** (*Claude Assist* / *agent-watch-dog*): index coding-agent transcripts, search/browse/edit/extract, and symlink SKILL.md packages into harness folders. Clients: Hono API, React SPA, macOS WKWebView host, Ink TUI/CLI. SQLite is a derived index (FTS5 + optional sqlite-vec). Embedded **skill-manage** Rust crate. `make install` → `~/.local/bin/llm-toolkit`; `make install-osx` → `/Applications/LLM Toolkit.app`. No k8s deploy.
 
 ## Components

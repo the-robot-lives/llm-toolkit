@@ -1,5 +1,7 @@
 # Project Schema — Summary
 
+<!-- 〚📁:𓹋𓊻𓺗𓃔〛 Project Schema Summary :: Condensed schema reference: storage.ts boot DDL and database.md column detail. -->
+
 Persistence: single SQLite file `~/.llm-toolkit/llm-toolkit.db` (WAL, FKs ON,
 sqlite-vec optional). Schema source: `packages/api/src/services/storage.ts`
 (idempotent boot DDL + PRAGMA column-add migrations — no Liquibase/Postgres).

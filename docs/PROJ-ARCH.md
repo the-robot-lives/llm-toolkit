@@ -1,5 +1,7 @@
 # Project Architecture
 
+<!-- 〚📁:𓾂𔁶𓆯𔀸〛 llm-toolkit Project Architecture :: Components, runtime topology, provider surface, and dev health of the local-first indexing tool. -->
+
 ## Overview
 
 **llm-toolkit** (product names *Claude Assist* / *agent-watch-dog*) is a local-first developer tool. It indexes coding-agent conversation logs, serves them through a REST API, and lets you search, browse, edit, convert, and extract artifacts — plus enable SKILL.md packages into each harness’s install folders.

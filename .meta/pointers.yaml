@@ -1,113 +1,5 @@
 ---
 pointers:
-  10f39db8-e644-535b-aa88-cb224e2df470:
-    created_at: 2026-10-27T05:11:59.289690Z
-    description: SQLite schema owner — boot DDL, PRAGMA column-add migrations, table access.
-    file_path: packages/api/src/services/storage.ts
-    function: StorageService
-    kind: file
-    line: 1
-    locations:
-      - file_path: packages/api/src/services/storage.ts
-        line: 1
-    token: 𓺒𓾍𓣖𓳠
-    updated_at: 2026-10-27T05:11:59.289690Z
-  32fd8a7c-d690-5120-8997-db4f72845272:
-    created_at: 2026-10-27T05:11:59.289721Z
-    description: /api/index rebuild/status/preview wiring over IndexerService.
-    file_path: packages/api/src/routes/index-routes.ts
-    function: Index routes
-    kind: file
-    line: 1
-    locations:
-      - file_path: packages/api/src/routes/index-routes.ts
-        line: 1
-    token: 𔘼𓤫𓩑𔔒
-    updated_at: 2026-10-27T05:11:59.289721Z
-  4b2c3249-a37a-5486-a806-6fc7634583f1:
-    created_at: 2026-10-27T05:11:59.289661Z
-    description: JSONL scan to raw/universal/flat layers + two-tier LLM enrichment.
-    file_path: packages/api/src/services/indexer.ts
-    function: IndexerService
-    kind: file
-    line: 1
-    locations:
-      - file_path: packages/api/src/services/indexer.ts
-        line: 1
-    token: 𓕩𓧑𓻠𓠁
-    updated_at: 2026-10-27T05:11:59.289661Z
-  5bf31556-e398-569b-9d1d-927649316e17:
-    created_at: 2026-10-27T05:11:59.289710Z
-    description: Normative Rust memory-dir reader/writer (Rust-Swift contract).
-    file_path: crates/claude-memory/src/lib.rs
-    function: claude-memory core
-    kind: file
-    line: 1
-    locations:
-      - file_path: crates/claude-memory/src/lib.rs
-        line: 1
-    token: 𔈞𓪇𓮍𓉇
-    updated_at: 2026-10-27T05:11:59.289710Z
-  6a21e625-3d1c-5ec4-a4be-fbc1990d2e80:
-    created_at: 2026-10-27T05:11:59.289703Z
-    description: SPA bootstrap — router, providers, Mac host bridge.
-    file_path: packages/web/src/main.tsx
-    function: Web entrypoint
-    kind: file
-    line: 1
-    locations:
-      - file_path: packages/web/src/main.tsx
-        line: 1
-    token: 𓾟𔊺𓘱𔀠
-    updated_at: 2026-10-27T05:11:59.289703Z
-  ac113d60-0e55-5535-96bf-c019dac15b7e:
-    created_at: 2026-10-27T05:11:59.289717Z
-    description: Cross-package contract — conversations, messages, config, LLM profiles.
-    file_path: packages/shared/src/types/index.ts
-    function: Shared types
-    kind: file
-    line: 1
-    locations:
-      - file_path: packages/shared/src/types/index.ts
-        line: 1
-    token: 𔘷𔋱𔓉𓍮
-    updated_at: 2026-10-27T05:11:59.289717Z
-  b7bbbcd2-e54f-5469-b575-ec3da0df0106:
-    created_at: 2026-10-27T05:11:59.289707Z
-    description: Project entry point — what the toolkit does, install, quick start.
-    file_path: README.md
-    function: llm-toolkit README
-    kind: file
-    line: 3
-    locations:
-      - file_path: README.md
-        line: 3
-    token: 𓿲𓙫𓄪𓦶
-    updated_at: 2026-10-27T05:11:59.289707Z
-  c185f5cf-565a-5c73-9d83-aa118d0c2065:
-    created_at: 2026-10-27T05:11:59.289714Z
-    description: Named LLM profiles — providers, env fallbacks, completion, model discovery.
-    file_path: packages/api/src/services/llm.ts
-    function: LlmService
-    kind: file
-    line: 1
-    locations:
-      - file_path: packages/api/src/services/llm.ts
-        line: 1
-    token: 𔋩𓒞𓿾𔙕
-    updated_at: 2026-10-27T05:11:59.289714Z
-  d2914bef-c7be-5fbc-b662-e1a452f73ba9:
-    created_at: 2026-10-27T05:11:59.289694Z
-    description: CLI dispatch for skill/agent/command linking.
-    file_path: skill-manage/src/main.rs
-    function: skill-manage entry
-    kind: file
-    line: 1
-    locations:
-      - file_path: skill-manage/src/main.rs
-        line: 1
-    token: 𓽐𔇜𓚓𔑩
-    updated_at: 2026-10-27T05:11:59.289694Z
   d94fd483-e043-5e10-bba1-a024b89d52d4:
     created_at: 2026-10-27T05:11:59.289686Z
     description: Hono app assembly — CORS, route mounting, SPA static serving, boot.
@@ -120,3 +12,381 @@ pointers:
         line: 1
     token: 𓴿𓾠𓭘𔍤
     updated_at: 2026-10-27T05:11:59.289686Z
+  d2914bef-c7be-5fbc-b662-e1a452f73ba9:
+    created_at: 2026-10-27T05:11:59.289694Z
+    description: CLI dispatch for skill/agent/command linking.
+    file_path: skill-manage/src/main.rs
+    function: skill-manage entry
+    kind: file
+    line: 1
+    locations:
+      - file_path: skill-manage/src/main.rs
+        line: 1
+    token: 𓽐𔇜𓚓𔑩
+    updated_at: 2026-10-27T05:11:59.289694Z
+  772b8ad2-5a99-5eed-b0ab-6eda48993688:
+    created_at: 2026-12-17T13:10:54.506397Z
+    description: Column-level reference for the llm-toolkit SQLite database.
+    file_path: docs/schema/database.md
+    function: SQLite Database Schema Reference
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/schema/database.md
+        line: 3
+    token: 𓶸𓣛𔙃𓌘
+    updated_at: 2026-12-17T13:12:24.692900Z
+  2457af00-d678-5569-bb7e-a1bcaaf93079:
+    created_at: 2026-12-17T13:10:56.079325Z
+    description: 'Trust boundary: API process to files at rest; index DB sensitivity.'
+    file_path: docs/threats/data-stores.md
+    function: Threats Data Stores
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/threats/data-stores.md
+        line: 3
+    token: 𓯧𔒆𓳚𔘩
+    updated_at: 2026-12-17T13:12:24.692878Z
+  4131d526-fcf3-571a-9d62-0a82d28f1315:
+    created_at: 2026-12-17T13:10:57.535855Z
+    description: 'Trust boundary: API process to files agents later consume.'
+    file_path: docs/threats/fs-write-surface.md
+    function: Threats Filesystem Write Surface
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/threats/fs-write-surface.md
+        line: 3
+    token: 𓳄𓶫𓐄𓀵
+    updated_at: 2026-12-17T13:12:24.692887Z
+  10f39db8-e644-535b-aa88-cb224e2df470:
+    created_at: 2026-10-27T05:11:59.289690Z
+    description: SQLite schema owner — boot DDL, PRAGMA column-add migrations, table access.
+    file_path: packages/api/src/services/storage.ts
+    function: StorageService
+    kind: file
+    line: 1
+    locations:
+      - file_path: packages/api/src/services/storage.ts
+        line: 1
+    token: 𓺒𓾍𓣖𓳠
+    updated_at: 2026-10-27T05:11:59.289690Z
+  d5f4c75b-1958-5cbf-b22c-e55f49efee16:
+    created_at: 2026-12-17T13:10:27.875735Z
+    description: Condensed monorepo tree for quick orientation.
+    file_path: docs/PROJ-LAYOUT.summary.md
+    function: Project Layout Summary
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/PROJ-LAYOUT.summary.md
+        line: 3
+    token: 𓮺𐦆𓏸𓶦
+    updated_at: 2026-12-17T13:12:24.692875Z
+  c185f5cf-565a-5c73-9d83-aa118d0c2065:
+    created_at: 2026-10-27T05:11:59.289714Z
+    description: Named LLM profiles — providers, env fallbacks, completion, model discovery.
+    file_path: packages/api/src/services/llm.ts
+    function: LlmService
+    kind: file
+    line: 1
+    locations:
+      - file_path: packages/api/src/services/llm.ts
+        line: 1
+    token: 𔋩𓒞𓿾𔙕
+    updated_at: 2026-10-27T05:11:59.289714Z
+  12e79583-e3c6-5de4-8ee1-fc3db07d3d87:
+    created_at: 2026-12-17T13:10:42.818452Z
+    description: 'SwiftUI Mac host layout: WKWebView shell, supervisor, health client.'
+    file_path: docs/layout/macos.md
+    function: apps macos Layout
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/layout/macos.md
+        line: 3
+    token: 𔒰𓳣𔋶𔇷
+    updated_at: 2026-12-17T13:12:24.692946Z
+  4a7a4583-a447-5c01-adc6-28541f4b6280:
+    created_at: 2026-12-17T13:10:36.529504Z
+    description: 'Threat catalog: loopback perimeter, write surface, data stores at rest, crown jewels.'
+    file_path: docs/THREAT-MODEL.md
+    function: llm-toolkit Threat Model
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/THREAT-MODEL.md
+        line: 3
+    token: 𔆎𓆢𓞓𔕀
+    updated_at: 2026-12-17T13:12:24.692937Z
+  7eaa2aa7-32bc-51ce-8c21-11cc5e518f8e:
+    created_at: 2026-12-17T13:12:24.692849Z
+    description: profiles + defaults + indexing config
+    file_path: packages/web/src/hooks/useApi.ts
+    function: useLlmProfiles
+    kind: function
+    line: 147
+    token: 𓍿𓄿𓋹𓎡
+    updated_at: 2026-12-17T13:12:24.692849Z
+  ac113d60-0e55-5535-96bf-c019dac15b7e:
+    created_at: 2026-10-27T05:11:59.289717Z
+    description: Cross-package contract — conversations, messages, config, LLM profiles.
+    file_path: packages/shared/src/types/index.ts
+    function: Shared types
+    kind: file
+    line: 1
+    locations:
+      - file_path: packages/shared/src/types/index.ts
+        line: 1
+    token: 𔘷𔋱𔓉𓍮
+    updated_at: 2026-10-27T05:11:59.289717Z
+  78e08ad9-5e6f-50f5-8b87-927d2d27a8cb:
+    created_at: 2026-12-17T13:10:52.972658Z
+    description: 'SQLite storage architecture: data dir resolution, WAL, index tiers.'
+    file_path: docs/arch/storage.md
+    function: Storage Architecture
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/arch/storage.md
+        line: 3
+    token: 𓳮𓧾𓬗𓷋
+    updated_at: 2026-12-17T13:12:24.692891Z
+  c87a07ca-19d3-5361-a0b8-5053f29ff4c3:
+    created_at: 2026-12-17T13:10:31.257594Z
+    description: 'One-page architecture digest: clients, indexer, storage, install targets.'
+    file_path: docs/PROJ-ARCH.summary.md
+    function: Architecture Summary
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/PROJ-ARCH.summary.md
+        line: 3
+    token: 𔄑𓀖𓼜𔆓
+    updated_at: 2026-12-17T13:12:24.692931Z
+  6a21e625-3d1c-5ec4-a4be-fbc1990d2e80:
+    created_at: 2026-10-27T05:11:59.289703Z
+    description: SPA bootstrap — router, providers, Mac host bridge.
+    file_path: packages/web/src/main.tsx
+    function: Web entrypoint
+    kind: file
+    line: 1
+    locations:
+      - file_path: packages/web/src/main.tsx
+        line: 1
+    token: 𓾟𔊺𓘱𔀠
+    updated_at: 2026-10-27T05:11:59.289703Z
+  5bf31556-e398-569b-9d1d-927649316e17:
+    created_at: 2026-10-27T05:11:59.289710Z
+    description: Normative Rust memory-dir reader/writer (Rust-Swift contract).
+    file_path: crates/claude-memory/src/lib.rs
+    function: claude-memory core
+    kind: file
+    line: 1
+    locations:
+      - file_path: crates/claude-memory/src/lib.rs
+        line: 1
+    token: 𔈞𓪇𓮍𓉇
+    updated_at: 2026-10-27T05:11:59.289710Z
+  4b2c3249-a37a-5486-a806-6fc7634583f1:
+    created_at: 2026-10-27T05:11:59.289661Z
+    description: JSONL scan to raw/universal/flat layers + two-tier LLM enrichment.
+    file_path: packages/api/src/services/indexer.ts
+    function: IndexerService
+    kind: file
+    line: 6
+    locations:
+      - file_path: packages/api/src/services/indexer.ts
+        line: 6
+    token: 𓕩𓧑𓻠𓠁
+    updated_at: 2026-12-17T13:12:24.692861Z
+  3343e4eb-dd35-51dc-a28b-63be70eaf45b:
+    created_at: 2026-12-17T13:12:24.692820Z
+    description: profile edit card
+    file_path: packages/web/src/components/LlmProfileForm.tsx
+    function: LlmProfileForm
+    kind: function
+    line: 57
+    token: 𓂀𓆣𓋴𓎛
+    updated_at: 2026-12-17T13:12:24.692820Z
+  7ec5e1c7-7e77-5cfa-9c08-d85d226f95ab:
+    created_at: 2026-12-17T13:10:47.908474Z
+    description: 'Session-continuity architecture: harnesses, universal message format, continuation and transfer.'
+    file_path: docs/arch/agent-watch-dog.md
+    function: Agent Watch Dog Architecture
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/arch/agent-watch-dog.md
+        line: 3
+    token: 𓴃𔅹𓀯𐦛
+    updated_at: 2026-12-17T13:12:24.692894Z
+  ff60b2e0-af41-579e-b335-32024ededfe5:
+    created_at: 2026-12-17T13:10:41.154166Z
+    description: Ink TUI client package layout.
+    file_path: docs/layout/cli.md
+    function: packages cli Layout
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/layout/cli.md
+        line: 3
+    token: 𓰜𓞆𓅇𔋥
+    updated_at: 2026-12-17T13:12:24.692881Z
+  f7a992c1-77b3-5fe7-958c-7c4a9ed97104:
+    created_at: 2026-12-17T13:10:34.971455Z
+    description: 'Condensed schema reference: storage.ts boot DDL and database.md column detail.'
+    file_path: docs/PROJ-SCHEMA.summary.md
+    function: Project Schema Summary
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/PROJ-SCHEMA.summary.md
+        line: 3
+    token: 𓹋𓊻𓺗𓃔
+    updated_at: 2026-12-17T13:12:24.692908Z
+  732e66f5-a0c2-5591-bb39-4f2ec24ec853:
+    created_at: 2026-12-17T13:09:25.655947Z
+    description: 'Monorepo layout: packages, apps/macos, skill-manage, crates and per-directory responsibilities.'
+    file_path: docs/PROJ-LAYOUT.md
+    function: llm-toolkit Project Layout
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/PROJ-LAYOUT.md
+        line: 3
+    token: 𓌽𓑩𔃦𓷃
+    updated_at: 2026-12-17T13:12:24.692840Z
+  142ccce8-c4d9-51ed-b3a6-f847b579f7d4:
+    created_at: 2026-12-17T13:10:49.701274Z
+    description: Indexing pipeline and query flow diagrams.
+    file_path: docs/arch/data-flow.md
+    function: Data Flow Architecture
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/arch/data-flow.md
+        line: 3
+    token: 𓫭𓡶𔑎𔋄
+    updated_at: 2026-12-17T13:12:24.692871Z
+  247349bf-af5c-5df4-a1f8-c98b8242fc77:
+    created_at: 2026-12-17T13:10:38.128343Z
+    description: 'Condensed threat model: bind scope, write surface, crown jewels.'
+    file_path: docs/THREAT-MODEL.summary.md
+    function: Threat Model Summary
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/THREAT-MODEL.summary.md
+        line: 3
+    token: 𔂲𔑔𓜧𓑷
+    updated_at: 2026-12-17T13:12:24.692928Z
+  1e79dcf6-16a2-5082-bc11-565433465e80:
+    created_at: 2026-12-17T13:10:46.232203Z
+    description: Vite + React + Tailwind SPA layout.
+    file_path: docs/layout/web.md
+    function: packages web Layout
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/layout/web.md
+        line: 3
+    token: 𓲤𓃀𓚚𓘰
+    updated_at: 2026-12-17T13:12:24.692884Z
+  b7bbbcd2-e54f-5469-b575-ec3da0df0106:
+    created_at: 2026-10-27T05:11:59.289707Z
+    description: Project entry point — what the toolkit does, install, quick start.
+    file_path: README.md
+    function: llm-toolkit README
+    kind: file
+    line: 3
+    locations:
+      - file_path: README.md
+        line: 3
+    token: 𓿲𓙫𓄪𓦶
+    updated_at: 2026-10-27T05:11:59.289707Z
+  5a2277fc-a290-5692-8c30-0463857d274a:
+    created_at: 2026-12-17T13:10:59.358720Z
+    description: 'Trust boundary: local processes and browser pages vs the loopback API.'
+    file_path: docs/threats/local-api-perimeter.md
+    function: Threats Local API Perimeter
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/threats/local-api-perimeter.md
+        line: 3
+    token: 𓿈𔐶𓤼𔘚
+    updated_at: 2026-12-17T13:12:24.692923Z
+  32fd8a7c-d690-5120-8997-db4f72845272:
+    created_at: 2026-10-27T05:11:59.289721Z
+    description: /api/index rebuild/status/preview wiring over IndexerService.
+    file_path: packages/api/src/routes/index-routes.ts
+    function: Index routes
+    kind: file
+    line: 1
+    locations:
+      - file_path: packages/api/src/routes/index-routes.ts
+        line: 1
+    token: 𔘼𓤫𓩑𔔒
+    updated_at: 2026-10-27T05:11:59.289721Z
+  39ed9272-1f25-58ba-8d88-3d41831d8ab8:
+    created_at: 2026-12-17T13:10:29.571988Z
+    description: Components, runtime topology, provider surface, and dev health of the local-first indexing tool.
+    file_path: docs/PROJ-ARCH.md
+    function: llm-toolkit Project Architecture
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/PROJ-ARCH.md
+        line: 3
+    token: 𓾂𔁶𓆯𔀸
+    updated_at: 2026-12-17T13:12:24.692916Z
+  e325c560-cb36-5a4b-ae9e-9e177d2b3d59:
+    created_at: 2026-12-17T13:10:51.274563Z
+    description: Skills, agents, commands, and MCP surfaces; shared targeting bar, no conversation SQLite writes.
+    file_path: docs/arch/skills.md
+    function: Skills Agents Commands MCP Architecture
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/arch/skills.md
+        line: 3
+    token: 𓚟𓣆𓦴𓞩
+    updated_at: 2026-12-17T13:12:24.692868Z
+  77f1c2ea-9255-59de-bdbc-ad0f4738e8c7:
+    created_at: 2026-12-17T13:10:33.090603Z
+    description: 'Data and configuration reference: SQLite persistence, derived index, settings and harness stores.'
+    file_path: docs/PROJ-SCHEMA.md
+    function: llm-toolkit Project Schema
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/PROJ-SCHEMA.md
+        line: 3
+    token: 𔅐𓅉𔑩𓊷
+    updated_at: 2026-12-17T13:12:24.692935Z
+  0f8c025f-3e3b-5e1d-b507-a53b8573a851:
+    created_at: 2026-12-17T13:10:44.543890Z
+    description: Shared types, JSONL parsers, and ensureApi used by api, cli, and web.
+    file_path: docs/layout/shared.md
+    function: packages shared Layout
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/layout/shared.md
+        line: 3
+    token: 𓉎𓻘𔔜𓋱
+    updated_at: 2026-12-17T13:12:24.692835Z
+  0dbe4fa4-45b3-5446-be75-adc9ee8ef6df:
+    created_at: 2026-12-17T13:10:39.639628Z
+    description: 'REST API server package layout: routes, services, native provider adapters.'
+    file_path: docs/layout/api.md
+    function: packages api Layout
+    kind: file
+    line: 3
+    locations:
+      - file_path: docs/layout/api.md
+        line: 3
+    token: 𓘉𔙋𓌠𓿯
+    updated_at: 2026-12-17T13:12:24.692865Z

@@ -1,5 +1,7 @@
 # packages/cli — Interactive TUI Client
 
+<!-- 〚📁:𓰜𓞆𓅇𔋥〛 packages cli Layout :: Ink TUI client package layout. -->
+
 Ink-based terminal UI for browsing, searching, and editing conversations from the command line. Launches full interactive mode by default; also exposes one-shot subcommands.
 
 ```

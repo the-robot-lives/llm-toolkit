@@ -1,5 +1,7 @@
 # Skills, agents, commands, and MCP
 
+<!-- 〚📁:𓚟𓣆𓦴𓞩〛 Skills Agents Commands MCP Architecture :: Skills, agents, commands, and MCP surfaces; shared targeting bar, no conversation SQLite writes. -->
+
 Two complementary surfaces manage harness packages. Neither writes conversation SQLite.
 
 Skills, **agents**, **commands**, and **MCP** share the same targeting bar

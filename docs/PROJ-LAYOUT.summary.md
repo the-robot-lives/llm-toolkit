@@ -1,5 +1,7 @@
 # Project Layout — Summary
 
+<!-- 〚📁:𓮺𐦆𓏸𓶦〛 Project Layout Summary :: Condensed monorepo tree for quick orientation. -->
+
 ```
 llm-toolkit/
 ├── .gemini/                    # Gemini review-agent config + styleguide

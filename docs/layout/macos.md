@@ -1,5 +1,7 @@
 # apps/macos — Native Mac host
 
+<!-- 〚📁:𔒰𓳣𔋶𔇷〛 apps macos Layout :: SwiftUI Mac host layout: WKWebView shell, supervisor, health client. -->
+
 SwiftUI app that hosts the API-served SPA in WKWebView (`:3100`). Same routes as the browser; native sidebar/menus when chrome is on.
 
 ```

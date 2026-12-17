@@ -1,5 +1,7 @@
 # Agent Watch Dog Architecture
 
+<!-- 〚📁:𓴃𔅹𓀯𐦛〛 Agent Watch Dog Architecture :: Session-continuity architecture: harnesses, universal message format, continuation and transfer. -->
+
 `agent-watch-dog` is the evolution of `llm-toolkit` from a Claude Code log browser into a local-first **session continuity** tool for multiple agent harnesses. Goals: index transcripts, retain raw provider records, normalize to a universal message format, support continuation/transfer, and leave room for memory extraction and Safety Watch.
 
 ## Harnesses

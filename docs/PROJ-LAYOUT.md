@@ -1,5 +1,7 @@
 # Project Layout
 
+<!-- 〚📁:𓌽𓑩𔃦𓷃〛 llm-toolkit Project Layout :: Monorepo layout: packages, apps/macos, skill-manage, crates and per-directory responsibilities. -->
+
 pnpm monorepo: TypeScript packages under `packages/`, native Mac host under `apps/macos/`, embedded Rust skill linker under `skill-manage/`, Rust memory-core workspace under `crates/`.
 
 ```
