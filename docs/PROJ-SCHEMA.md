@@ -4,9 +4,10 @@ Data & configuration reference for llm-toolkit. **Persistence layer = a single S
 database** (not a client/server SQL DB — there is no Liquibase/Postgres; migrations are
 code-level `CREATE TABLE IF NOT EXISTS` + `PRAGMA table_info` column-adds in
 [`packages/api/src/services/storage.ts`](../packages/api/src/services/storage.ts), the
-authoritative source). Config artifacts (YAML configs, JSON MCP files, env vars), the filesystem
-Claude-memory store, and the NPL plugin config are documented below alongside
-the schema. For where each schema source lives in the tree,
+authoritative source). Column-level detail and the measured size profile live in
+[`docs/schema/database.md`](schema/database.md). Config artifacts (YAML configs, JSON MCP
+files, env vars), the filesystem Claude-memory store, and the NPL plugin config are
+documented below alongside the schema. For where each schema source lives in the tree,
 see [`docs/PROJ-LAYOUT.md`](PROJ-LAYOUT.md) (API: `packages/api/src/{routes,services}`,
 Rust configs: `skill-manage/schema/`, macOS host: `apps/macos/`).
 
@@ -39,11 +40,12 @@ erDiagram
         TEXT id PK
         TEXT harness
         TEXT project_path
-        TEXT slug
-        TEXT tags
         TEXT status
         TEXT source_path
         TEXT content_hash
+        TEXT enrichment
+        INTEGER source_mtime
+        INTEGER source_size
         INTEGER indexed_at
     }
     messages {
@@ -110,6 +112,9 @@ package "Core content" {
     * tags : TEXT = '[]'
     * status : TEXT = 'active'
     * source_path : TEXT
+    * enrichment : TEXT = 'full'
+    source_mtime : INTEGER
+    source_size : INTEGER
     content_hash : TEXT
     indexed_at : INTEGER
     --
@@ -251,83 +256,77 @@ conversations ||--o{ conversation_vectors : "id-keyed"
 @enduml
 ```
 
-## Tables
+## Tables (inventory)
 
-### Core content
+Column-by-column detail, indexes, and measured size profile:
+[`schema/database.md`](schema/database.md).
 
-Lossy search layer (`messages`) + lossless layer (`universal_messages`,
-`raw_transcript_events`) so harness adapters can improve without data loss.
+| Table | Purpose | Live rows (2026-12-17) | On-disk |
+|-------|---------|-----------------------:|--------:|
+| conversations | One row per harness session; `enrichment` tier (`full`/`listing`), mtime/size skip keys | 3,650 | ~1.7 MB |
+| messages | Flattened lossy rows for FTS + list views | 459,429 | ~0.8 GB |
+| universal_messages | Structured cross-harness messages (JSON payload) | 459,367 | ~4.1 GB |
+| raw_transcript_events | Provider-native verbatim audit/replay layer; retention under review | 1,444,224 | ~6.5 GB |
+| conversation_work_items | LLM-extracted work units | 920 | ~0.6 MB |
+| thread_edits | Non-destructive edit versions | 0 | — |
+| datasets / dataset_entries | Fine-tune collections | 0 | — |
+| saved_prompts | Extracted prompts with provenance | 0 | — |
+| project_metadata / tag_metadata | User project/tag metadata | 0 | — |
+| settings | Key/value config (`app_config`, `memory-extraction:*`) | 2 | <0.1 MB |
+| messages_fts | FTS5 over messages.content | — | ~356 MB |
+| conversation_vectors / work_item_vectors | vec0 384-dim embeddings | 0 | — |
 
-**conversations** — one row per indexed harness session.
+DB file total ~12 GB (+~495 MB WAL at measure time). Harness mix: claude 3,557 ·
+agy 66 · codex 23 · grok 4.
 
-| Column | Type | Nullable | Default | Description |
-|--------|------|----------|---------|-------------|
-| id | TEXT | No | — | Primary key (harness-assigned / generated) |
-| harness | TEXT | No | `'claude'` | Source harness (`claude`, `codex`, `gemini`, `opencode`, `aider`, `other`) |
-| project_path | TEXT | No | — | Project/source directory |
-| started_at / updated_at | TEXT | No | — | ISO-8601 timestamps |
-| message_count | INTEGER | No | 0 | Denormalized count |
-| title | TEXT | No | `''` | Display title |
-| slug | TEXT | Yes | NULL | UNIQUE URL slug (added by migration) |
-| description / summary | TEXT | Yes | NULL | LLM/user metadata |
-| tags | TEXT | No | `'[]'` | JSON array of tags |
-| status | TEXT | No | `'active'` | Lifecycle status |
-| source_path | TEXT | No | — | Original JSONL path |
-| content_hash | TEXT | Yes | NULL | Source-file content hash; unchanged files skip re-parse/re-enrich (added by migration) |
-| indexed_at | INTEGER | Yes | NULL | Epoch-ms timestamp of the last enrichment pass (added by migration) |
+## Indexing pipeline & enrichment tiers
 
-**Indexes**: `idx_conversations_project (project_path)`, `idx_conversations_updated (updated_at)`, `idx_conversations_harness (harness)`, `idx_conversations_slug (slug)` (unique, added by migration)
+`IndexerService` (`packages/api/src/services/indexer.ts`) runs phases
+`idle → listing → scan → describe → work-items → embed → done`:
 
-**messages** — flattened role/content rows optimized for FTS + list views (lossy by design).
+1. **listing** — cheap per-source walks (claude/codex/grok/agy) that upsert
+   listing-tier stub rows (`enrichment='listing'`) so sessions appear immediately.
+   No message bodies are parsed — only mtimes, small file head-samples, and
+   listing databases; grok lists from `summary.json` + `chat_history.jsonl` stat,
+   agy from its `conversation_summaries` db. Files already present with the same
+   `(source_path, source_mtime, source_size)` are skipped entirely.
+2. **scan** — full parse per file: writes `raw_transcript_events`,
+   `universal_messages`, `messages` rows; sets `enrichment='full'`,
+   `content_hash`, `indexed_at`.
+3. **describe / work-items** — two-tier LLM enrichment passes (title/summary/tags;
+   work items), skipped when `content_hash`/`indexed_at` show the source unchanged.
+4. **embed** — vec0 embeddings for semantic KNN (vectors currently 0 rows).
 
-| Column | Type | Nullable | Default | Description |
-|--------|------|----------|---------|-------------|
-| id | INTEGER | No | AUTOINCREMENT | Primary key; rowid for FTS |
-| conversation_id | TEXT | No | — | FK → conversations |
-| role / content / timestamp | TEXT | No | — | Flattened message body |
+`storage.getEnrichmentCounts()` reports per-tier conversation counts
+(2,136 full / 1,514 listing at measure time).
 
-**Indexes**: `idx_messages_conversation (conversation_id)`
+**Content hashing**: files are hashed at index time; only new/modified transcripts
+re-parse. Per-conversation hashes persist in `conversations.content_hash`, with
+enrichment timestamps in `conversations.indexed_at`.
 
-**universal_messages** — structured cross-harness messages (JSON `payload`) for transfer, memory hooks, continuation.
+## Migrations
 
-**raw_transcript_events** — provider-native records kept verbatim for audit/replay/re-parse (`harness`, `event_type`, JSON `payload`).
+No migration framework. `storage.ts` runs idempotent DDL at every boot, then
+column-add migrations via `PRAGMA table_info` checks (order at boot):
 
-**conversation_work_items** — optional LLM-extracted work units: `kind`, `title`, `description`, `evidence`, message range (`start_index`/`end_index`), `confidence` REAL 0–1.
+1. `migrateThreadEdits` — adds `thread_edits.status`, `thread_edits.updated_at`
+2. `migrateConversationsMeta` — adds `conversations.slug` (+ unique index), `description`
+3. `migrateConversationHarness` — adds `conversations.harness` (+ index)
+4. `migrateIndexingColumns` — adds `conversations.content_hash`, `conversations.indexed_at`
+5. `migrateListingColumns` — adds `conversations.enrichment` (default `'full'`),
+   `conversations.source_mtime`, `conversations.source_size`
+6. `initVectorTable` — loads sqlite-vec, creates vec0 tables (graceful skip on failure)
 
-### Curation
+The current boot DDL creates `slug`, `description`, `harness`, `enrichment`,
+`source_mtime`, `source_size` directly; the migrations cover pre-existing DB files.
 
-**thread_edits** — non-destructive edit versions of a conversation: full `messages` JSON, `status` (default `'finalized'`), `description`.
-
-**datasets / dataset_entries** — named fine-tuning collections; entries reference a conversation (optionally a `thread_edits` id), message range, `quality` (`gold`/`silver`/`bronze`, default `'silver'`), optional `system_prompt`, embedded `messages` JSON.
-
-**saved_prompts** — extracted prompts with `tags` JSON and optional `evals` JSON; optional provenance (`source_conversation_id`, `source_message_index`).
-
-**project_metadata** — user-editable project title/description/tags keyed by `project_path`.
-
-**tag_metadata** — tag display `color` (default `#06B6D4`) + `description`.
-
-**settings** — key/value app config; primary key used today: `app_config` (JSON blob holding named LLM profiles `llmProfiles[]` + `defaultProfileId`/`defaultLocalProfileId`, `indexing` defaults `{preferLocal, deepWindowDays}`, and the legacy single-provider `llm` config; provider API keys live inside — see `packages/api/src/services/llm.ts`).
-
-### Virtual tables
+## Virtual tables
 
 | Table | Type | Purpose | Sync |
 |-------|------|---------|------|
 | `messages_fts` | FTS5 (external content) | Full-text over `messages.content` | Triggers `messages_ai`/`messages_ad`/`messages_au` |
 | `conversation_vectors` | vec0 | 384-dim float32 embeddings for semantic KNN over conversations | Created only if sqlite-vec loads |
 | `work_item_vectors` | vec0 | Embeddings over work items | Same |
-
-**Content hashing**: files are hashed at index time; only new/modified JSONL re-parses. Per-conversation hashes persist in `conversations.content_hash`, with enrichment timestamps in `conversations.indexed_at` (written by the two-tier describe/work-items passes).
-
-## Migrations
-
-No migration framework. `storage.ts` runs idempotent DDL at every boot, then column-add
-migrations via `PRAGMA table_info` checks:
-
-1. `migrateThreadEdits` — adds `thread_edits.status`, `thread_edits.updated_at`
-2. `migrateConversationsMeta` — adds `conversations.slug` (+ unique index), `description`
-3. `migrateConversationHarness` — adds `conversations.harness` (+ index)
-4. `initVectorTable` — loads sqlite-vec, creates vec0 tables (graceful skip on failure)
-5. `migrateIndexingColumns` — adds `conversations.content_hash`, `conversations.indexed_at`
 
 ## Configuration & file-format artifacts
 
@@ -376,6 +375,7 @@ specified in [`docs/claude-memory-contract.md`](claude-memory-contract.md).
 | Path | Content |
 |------|---------|
 | `llm-toolkit.db` (+ `‑wal`/`‑shm`) | SQLite DB (WAL mode) |
+| `memory-oauth.json`, `tobor-oauth.json` | OAuth tokens for memory/tobor integrations (never commit) |
 
 ### Environment variables
 
@@ -402,6 +402,7 @@ KV store. Route-group → primary data mapping (endpoint-level detail: `docs/arc
 | Route group | Endpoints | Primary data touched |
 |-------------|-----------|----------------------|
 | `conversations` | ~33 | conversations, messages, universal_messages, raw_transcript_events, thread_edits |
+| `index` | 3 | indexer rebuild/status/preview; status carries phase progress + enrichment-tier counts |
 | `datasets` | ~15 | datasets, dataset_entries |
 | `artifacts` | ~7 | settings, runtime data dir |
 | `search` | ~2 | messages_fts, conversation_vectors (KNN) |
@@ -414,4 +415,5 @@ MCP server registration is exposed through `config` routes (rewrites of host
 `mcpServers` maps — see MCP config files section).
 
 Secrets note: LLM provider API keys live inside the `settings.app_config` JSON blob in
-the local SQLite file (never committed); no other secret stores are used.
+the local SQLite file (never committed); OAuth tokens for the memory/tobor
+integrations live as JSON files in the runtime data dir. No other secret stores are used.
