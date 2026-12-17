@@ -6,11 +6,12 @@ pnpm monorepo: TypeScript packages under `packages/`, native Mac host under `app
 llm-toolkit/
 ├── .gemini/                          # Gemini code-review agent config + styleguide
 ├── .github/                          # CI workflows (GitHub Actions: test/build gates; PR + stage-branch triggers)
+├── .meta/                            # doc-pointer registry (.meta/pointers.yaml)
 ├── bin/llm-toolkit                   # bash launcher (api/web/zellij, CLI, skill proxy)
 ├── packages/                         # pnpm workspaces (packages/*)
-│   ├── api/                          # Hono REST + SQLite/FTS/vec → [layout/api.md](layout/api.md)
+│   ├── api/                          # Hono REST + SQLite/FTS/vec; claude/codex/gemini/grok/agy indexing → [layout/api.md](layout/api.md)
 │   ├── cli/                          # Ink TUI + one-shots → [layout/cli.md](layout/cli.md)
-│   ├── shared/                       # Types, parsers, ensureApi → [layout/shared.md](layout/shared.md)
+│   ├── shared/                       # Types, parsers, portable-conversation, ensureApi → [layout/shared.md](layout/shared.md)
 │   └── web/                          # Vite + React SPA → [layout/web.md](layout/web.md)
 ├── apps/macos/                       # SwiftUI + WKWebView host → [layout/macos.md](layout/macos.md)
 ├── crates/                           # Rust workspace (claude-memory core)
@@ -36,12 +37,13 @@ llm-toolkit/
 │   ├── PROJ-SCHEMA.summary.md        # condensed schema quick-reference
 │   └── PROJ-LAYOUT.summary.md
 ├── project-management/               # PM artifacts (not runtime)
-│   ├── components/                   # 01–40 + index.yaml
+│   ├── components/                   # 01–40 + index.yaml + README
 │   ├── personas/
-│   ├── screens/                      # 01–44 + index.yaml
-│   ├── user-stories/                 # US-001…US-100
+│   ├── screens/                      # 01–48 + index.yaml + README
+│   ├── user-stories/                 # US-001…US-100 + index.yaml
 │   └── ROADMAP.md
 ├── merge-notes.md                    # branch-sweep notes (sep-1 sweep)
+├── AGENT-README.md                   # agent orientation quick-start
 ├── AGENT.md / AGENTS.md / CLAUDE.md  # agent instructions (repo + monorepo policy)
 ├── CHANGELOG.md
 ├── INSTALL.md                        # setup walkthrough
@@ -49,6 +51,7 @@ llm-toolkit/
 ├── package.json                      # dev:api | dev:web | dev:cli
 ├── pnpm-lock.yaml                    # setup-required
 ├── pnpm-workspace.yaml
+├── test/                             # cross-package node test helper (strip-provider-env.ts)
 ├── tsconfig.base.json
 └── README.md                         # start here
 ```

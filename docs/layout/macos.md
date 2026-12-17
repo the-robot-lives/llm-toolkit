@@ -22,18 +22,22 @@ macos/
 │   │   ├── ToolkitRootStamp.swift
 │   │   ├── HealthClient.swift
 │   │   ├── ToolkitAPIClient.swift
+│   │   ├── MemoryModel.swift   # local memory mirror models for the native memory UI
 │   │   └── ServerSupervisor.swift
 │   └── LLMToolkit/             # App target
 │       ├── LLMToolkitApp.swift
 │       ├── AppModel.swift
 │       ├── AppCommands.swift   # Go ⌘1–⌘9; Agents/Commands/MCP unnumbered
 │       ├── Branding.swift
+│       ├── Resources/          # AppMark.png + watchdog hero/companion art
 │       ├── Theme/Nocturne.swift
 │       └── Views/
 │           ├── ContentView.swift
 │           ├── SidebarView.swift
 │           ├── ConsoleWebView.swift
 │           ├── ConnectionPane.swift
+│           ├── MemoryRootView.swift     # native /memories browser
+│           ├── MemoryDetailView.swift   # single-memory detail pane
 │           └── SettingsView.swift
 └── Tests/LLMToolkitTests/
 ```
