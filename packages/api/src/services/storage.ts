@@ -145,6 +145,10 @@ export class StorageService {
       CREATE INDEX IF NOT EXISTS idx_universal_messages_conversation ON universal_messages(conversation_id);
     `);
 
+    // raw_transcript_events: verbatim per-event cache of on-disk source transcripts.
+    // ~54% of the DB by size, pure cache (re-derivable per harness), retention UNDER REVIEW —
+    // see docs/raw-transcript-events-crash-course.md (readers/writers, size profile, options)
+    // and docs/threats/data-stores.md (T-013: corpus copy at rest). Do not drop without reading §8.
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS raw_transcript_events (
         id              TEXT PRIMARY KEY,
