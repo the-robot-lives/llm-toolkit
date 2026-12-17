@@ -75,16 +75,24 @@ export function Thread() {
   const [findQuery, setFindQuery] = useState("");
   const [findResults, setFindResults] = useState<Array<{ messageId: number; snippet: string }>>([]);
   const [findActive, setFindActive] = useState(false);
+  const [threadCursor, setThreadCursor] = useState<string | null>(null);
+  const [threadTotal, setThreadTotal] = useState<number | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
     if (!id) return;
+    // Cursor-paginated /thread: first page only; older messages load on demand via
+    // "Load more" (meta.nextCursor). Keeps the default payload bounded — the old
+    // unpaginated fetch broke on >50 MB single-thread conversations.
     Promise.all([
       apiFetch<{ data: ConversationMeta }>(`/conversations/${id}`),
-      apiFetch<{ data: ThreadRecord[] }>(`/conversations/${id}/thread`),
+      apiFetch<{ data: ThreadRecord[]; meta?: { total?: number; nextCursor?: string | null } }>(`/conversations/${id}/thread`),
     ])
       .then(([convRes, threadRes]) => {
         setMeta(convRes.data);
         setRecords(threadRes.data ?? []);
+        setThreadCursor(threadRes.meta?.nextCursor ?? null);
+        setThreadTotal(threadRes.meta?.total ?? null);
         setLoading(false);
       })
       .catch((err) => {
@@ -92,6 +100,22 @@ export function Thread() {
         setLoading(false);
       });
   }, [id]);
+
+  const loadMoreThread = async () => {
+    if (!id || !threadCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await apiFetch<{ data: ThreadRecord[]; meta?: { total?: number; nextCursor?: string | null } }>(
+        `/conversations/${id}/thread?cursor=${encodeURIComponent(threadCursor)}`,
+      );
+      setRecords((prev) => [...prev, ...res.data]);
+      setThreadCursor(res.meta?.nextCursor ?? null);
+    } catch (err) {
+      setActionMsg(`Load failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   // Listing-only conversations: messages land when indexing reaches this
   // file. Poll /messages every 5s until the first non-empty result, then stop.
@@ -480,6 +504,14 @@ export function Thread() {
           <MessageBlock key={record.uuid ?? i} record={record} onSavePrompt={handleSavePrompt} />
         ))}
       </div>
+
+      {threadCursor && (
+        <div className="text-center">
+          <button onClick={loadMoreThread} disabled={loadingMore} className="btn-action text-xs" data-testid="load-more-thread">
+            {loadingMore ? "Loading…" : `Load more (${records.length} of ${threadTotal ?? "?"} messages)`}
+          </button>
+        </div>
+      )}
 
       {records.length === 0 && isListingOnly ? (
         <div

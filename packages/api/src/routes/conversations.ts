@@ -1,6 +1,4 @@
 import { Hono } from "hono";
-import { readFileSync } from "node:fs";
-import { parseJsonlFile, isUserMessage, isAssistantMessage } from "@llm-toolkit/shared";
 import type { StorageService } from "../services/storage.ts";
 import type { AgentHarness, ArtifactType } from "@llm-toolkit/shared";
 import { applyOperations, type EditOperation } from "../services/editor.ts";
@@ -108,69 +106,11 @@ export function createConversationRoutes(storage: StorageService, searchService?
     return c.json({ data: results, meta: { total: results.length } });
   });
 
-  routes.get("/:id/thread", async (c) => {
-    const id = c.req.param("id");
-    const conversation = await storage.getConversation(id);
-    if (!conversation) {
-      return c.json({ data: null, error: "not found" }, 404);
-    }
-
-    if (conversation.harness !== "claude") {
-      const messages = await storage.getMessages(id);
-      return c.json({
-        data: messages.map((message, index) => ({
-          type: message.role === "assistant" ? "assistant" : "user",
-          uuid: `${id}:${index}`,
-          timestamp: message.timestamp,
-          message: {
-            role: message.role,
-            content: message.content,
-          },
-        })),
-        meta: { total: messages.length },
-      });
-    }
-
-    try {
-      const content = readFileSync(conversation.sourcePath, "utf-8");
-      const records = [];
-      for (const record of parseJsonlFile(content)) {
-        if (isUserMessage(record) || isAssistantMessage(record)) {
-          records.push(record);
-        }
-      }
-      return c.json({ data: records, meta: { total: records.length } });
-    } catch {
-      return c.json({ data: null, error: "source file not readable" }, 500);
-    }
-  });
-
-  routes.get("/:id/universal", async (c) => {
-    const id = c.req.param("id");
-    const includeRaw = c.req.query("raw") === "true";
-    const conversation = await storage.getConversation(id);
-    if (!conversation) {
-      return c.json({ data: null, error: "not found" }, 404);
-    }
-
-    const messages = await storage.getUniversalMessages(id);
-    const rawEvents = includeRaw ? await storage.getRawTranscriptEvents(id) : undefined;
-    return c.json({
-      data: {
-        id: conversation.id,
-        harness: conversation.harness,
-        sourcePath: conversation.sourcePath,
-        projectPath: conversation.projectPath,
-        title: conversation.title,
-        startedAt: conversation.startedAt.toISOString(),
-        updatedAt: conversation.updatedAt.toISOString(),
-        messages,
-        rawEvents,
-      },
-      meta: { total: messages.length, raw: rawEvents?.length ?? 0 },
-    });
-  });
-
+  // GET /:id/thread and /:id/universal are intentionally absent here: this app is mounted
+  // AFTER createConversationPortabilityRoutes at /api/conversations, so handlers registered
+  // there shadow these paths. Dead copies removed (the thread copy had a sync readFileSync +
+  // full-file parse — a >50 MB failure mode); live implementations live in
+  // conversation-portability.ts (/:id/thread is cursor-paginated over the messages table).
   routes.get("/:id/continuation", async (c) => {
     const id = c.req.param("id");
     const targetHarness = c.req.query("target") as AgentHarness | undefined;

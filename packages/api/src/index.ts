@@ -94,7 +94,7 @@ app.use(
 
 app.get("/api/health", (c) => c.json({ status: "ok" }));
 
-app.route("/api/conversations", createConversationPortabilityRoutes(new ConversationPortabilityService(storage, indexer)));
+app.route("/api/conversations", createConversationPortabilityRoutes(new ConversationPortabilityService(storage, indexer), storage));
 app.route("/api/conversations", createConversationRoutes(storage, searchService, indexer, projectCatalog, llmService));
 app.route("/api/search", createSearchRoutes(searchService));
 app.route("/api/datasets", createDatasetRoutes(storage));

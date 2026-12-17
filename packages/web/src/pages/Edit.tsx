@@ -249,6 +249,22 @@ function deriveDraftFieldsFromRaw(record: unknown): Pick<DraftMessage, "role" | 
   };
 }
 
+async function fetchAllThreadRecords(id: string): Promise<ThreadRecord[]> {
+  // The /thread endpoint is cursor-paginated; the editor needs the complete ordered set, so
+  // walk every page (bounded per-request payloads — the server never builds one giant JSON
+  // string, which is what broke >50 MB conversations before pagination).
+  const out: ThreadRecord[] = [];
+  let cursor: string | null = null;
+  do {
+    const res: { data: ThreadRecord[]; meta?: { nextCursor?: string | null } } = await apiFetch(
+      `/conversations/${id}/thread?limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+    );
+    out.push(...res.data);
+    cursor = res.meta?.nextCursor ?? null;
+  } while (cursor);
+  return out;
+}
+
 function rawRecordForMessage(msg: DraftMessage, originalRecords: ThreadRecord[]): unknown {
   if (msg.rawEdited && msg.rawRecord !== undefined) return msg.rawRecord;
   if (msg.originalIndex != null) return originalRecords[msg.originalIndex];
@@ -708,13 +724,12 @@ export function Edit() {
     if (!id) return;
     Promise.all([
       apiFetch<{ data: ConversationMeta }>(`/conversations/${id}`),
-      apiFetch<{ data: ThreadRecord[] }>(`/conversations/${id}/thread`),
+      fetchAllThreadRecords(id),
       apiFetch<{ data: DraftEdit | null }>(`/conversations/${id}/draft`),
       apiFetch<{ data: { messages: UniversalMessage[] } }>(`/conversations/${id}/universal`),
     ])
-      .then(([convRes, threadRes, draftRes, universalRes]) => {
+      .then(([convRes, records, draftRes, universalRes]) => {
         setMeta(convRes.data);
-        const records = threadRes.data ?? [];
         setOriginalRecords(records);
 
         if (draftRes.data) {
@@ -723,11 +738,12 @@ export function Edit() {
           draftIdRef.current = draftRes.data.id;
           setDirty(true);
         } else {
+          const universal = universalRes.data?.messages ?? [];
           const initial: DraftMessage[] = records.map((r, i) => ({
             originalIndex: i,
-            role: universalRes.data.messages[i]?.role ?? detectEffectiveRole(r),
-            content: universalRes.data.messages[i] ? universalMessageText(universalRes.data.messages[i]) : extractText(r.message.content),
-            universalMessage: universalRes.data.messages[i],
+            role: universal[i]?.role ?? detectEffectiveRole(r),
+            content: universal[i] ? universalMessageText(universal[i]) : extractText(r.message.content),
+            universalMessage: universal[i],
           }));
           setMessages(initial);
         }

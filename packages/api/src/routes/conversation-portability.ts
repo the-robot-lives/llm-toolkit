@@ -3,11 +3,19 @@ import { serializeClaudeJsonl } from "../services/native/claude.ts";
 import { conversationMarkdown } from "@llm-toolkit/shared";
 import type { AgentHarness, EditedMessage, UniversalContentBlock, UniversalMessage } from "@llm-toolkit/shared";
 import { ConversationPortabilityService, type ConversationCloneRequest } from "../services/conversation-portability.ts";
+import type { StorageService } from "../services/storage.ts";
 import { nativeConversationAdapters, validateConversationContent } from "../services/conversation-validator.ts";
 
 const targets = new Set(["claude", "codex", "gemini", "grok", "agy", "opencode", "aider", "other", "universal"]);
 
-export function createConversationPortabilityRoutes(service: ConversationPortabilityService): Hono {
+// Thread pagination: keyset over messages.id (autoincrement → stable, insertion-ordered).
+// Default page 200 rows, hard cap 1000, plus a per-response char budget so a handful of
+// multi-MB messages can never rebuild the legacy single-giant-JSON-string failure (>50 MB).
+const THREAD_DEFAULT_LIMIT = 200;
+const THREAD_MAX_LIMIT = 1000;
+const THREAD_PAGE_CHAR_BUDGET = 8_000_000;
+
+export function createConversationPortabilityRoutes(service: ConversationPortabilityService, storage?: StorageService): Hono {
   const routes = new Hono();
   routes.use("*", async (c, next) => {
     if (c.req.method !== "GET") {
@@ -48,8 +56,45 @@ export function createConversationPortabilityRoutes(service: ConversationPortabi
     catch (error) { return failure(c, error); }
   });
   routes.get("/:id/thread", async (c) => {
-    try { const thread = await service.load(c.req.param("id")); return c.json({ data: thread.messages.map(displayRecord), meta: { total: thread.messages.length } }); }
-    catch (error) { return failure(c, error); }
+    try {
+      const id = c.req.param("id");
+      // Indexed read path: serve from the messages table with keyset pagination instead of
+      // service.load() (which re-parses the native source file and eagerly pulls universal/raw
+      // layers — the ~255 ms/thread and >50 MB single-payload failure). Legacy in-memory path
+      // is kept only as the fallback when no storage is wired at mount time.
+      if (!storage) {
+        const thread = await service.load(id);
+        return c.json({ data: thread.messages.map(displayRecord), meta: { total: thread.messages.length, limit: thread.messages.length, nextCursor: null } });
+      }
+      const conversation = await storage.getConversation(id);
+      if (!conversation) return c.json({ error: "Conversation not found" }, 404);
+      const limitRaw = Number(c.req.query("limit"));
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.trunc(limitRaw), THREAD_MAX_LIMIT) : THREAD_DEFAULT_LIMIT;
+      const cursor = decodeThreadCursor(c.req.query("cursor"));
+      if (cursor === "invalid") return c.json({ error: "Invalid thread cursor" }, 400);
+      // One row past the page so hasMore/nextCursor are exact.
+      const { messages, total } = await storage.getThreadPage(id, { afterId: cursor ?? undefined, limit: limit + 1 });
+      const withinLimit = messages.length > limit ? messages.slice(0, limit) : messages;
+      const kept: typeof withinLimit = [];
+      let size = 0;
+      for (const row of withinLimit) {
+        if (kept.length > 0 && size + row.content.length > THREAD_PAGE_CHAR_BUDGET) break;
+        kept.push(row);
+        size += row.content.length;
+      }
+      const hasMore = kept.length < messages.length;
+      const last = kept[kept.length - 1];
+      const nextCursor = hasMore && last ? encodeThreadCursor(last.messageId) : null;
+      return c.json({
+        data: kept.map((row) => ({
+          type: row.role === "assistant" ? "assistant" : "user",
+          uuid: `${id}:${row.messageId}`,
+          timestamp: row.timestamp,
+          message: { role: row.role, content: row.content },
+        })),
+        meta: { total, limit, nextCursor },
+      });
+    } catch (error) { return failure(c, error); }
   });
   routes.get("/:id/validate", async (c) => {
     try { const target = c.req.query("target"); if (target && (!targets.has(target) || target === "universal")) return c.json({ error: "Choose a native target" }, 400); return c.json({ data: await service.validateSource(c.req.param("id"), target as AgentHarness | undefined) }); }
@@ -95,6 +140,19 @@ export function createConversationPortabilityRoutes(service: ConversationPortabi
   return routes;
 }
 
+/** Opaque thread cursor: base64url of {"m":<messages.id>}. Keyset on the autoincrement id. */
+function encodeThreadCursor(messageId: number): string {
+  return Buffer.from(JSON.stringify({ m: messageId }), "utf8").toString("base64url");
+}
+function decodeThreadCursor(cursor: string | undefined): number | null | "invalid" {
+  if (!cursor) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as { m?: unknown };
+    return typeof parsed.m === "number" && Number.isSafeInteger(parsed.m) && parsed.m >= 0 ? parsed.m : "invalid";
+  } catch {
+    return "invalid";
+  }
+}
 function displayRecord(message: UniversalMessage) {
   const raw = message.providerRaw;
   if (raw && typeof raw === "object" && "message" in raw && ["user", "assistant"].includes(String((raw as { type?: string }).type))) return raw;

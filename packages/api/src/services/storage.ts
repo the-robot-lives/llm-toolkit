@@ -930,6 +930,34 @@ export class StorageService {
       .all(conversationId) as StoredMessage[];
   }
 
+  /**
+   * Keyset-paginated thread read (read path only): serves the thread view from the
+   * indexed `messages` table without ever materializing the whole conversation.
+   * Stable ordering by autoincrement id; `afterId` is the last id of the previous
+   * page (opaque cursor decoded by the route). `limit` must be clamped by the caller.
+   */
+  async getThreadPage(
+    conversationId: string,
+    options: { afterId?: number; limit: number },
+  ): Promise<{ messages: Array<StoredMessage & { messageId: number }>; total: number }> {
+    const db = this.getDb();
+    const rows = (
+      options.afterId !== undefined
+        ? db
+            .prepare(
+              "SELECT id as messageId, conversation_id as conversationId, role, content, timestamp FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id LIMIT ?",
+            )
+            .all(conversationId, options.afterId, options.limit)
+        : db
+            .prepare(
+              "SELECT id as messageId, conversation_id as conversationId, role, content, timestamp FROM messages WHERE conversation_id = ? ORDER BY id LIMIT ?",
+            )
+            .all(conversationId, options.limit)
+    ) as Array<StoredMessage & { messageId: number }>;
+    const total = (db.prepare("SELECT COUNT(*) as count FROM messages WHERE conversation_id = ?").get(conversationId) as { count: number }).count;
+    return { messages: rows, total };
+  }
+
   async getStats(): Promise<{ conversationCount: number; projectCount: number; lastIndexed: string | null }> {
     const db = this.getDb();
     const convRow = db.prepare("SELECT COUNT(*) as count FROM conversations").get() as { count: number };
