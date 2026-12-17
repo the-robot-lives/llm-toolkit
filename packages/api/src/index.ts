@@ -44,6 +44,8 @@ const dbPath = join(dataDir, "llm-toolkit.db");
 const defaultIndexSources: IndexSource[] = [
   { harness: "claude", path: join(homedir(), ".claude", "projects"), format: "jsonl", label: "Claude Code" },
   { harness: "codex", path: join(homedir(), ".codex", "sessions"), format: "jsonl", label: "Codex" },
+  { harness: "grok", path: join(homedir(), ".grok", "sessions"), format: "jsonl", label: "Grok Build" },
+  { harness: "agy", path: join(homedir(), ".gemini", "antigravity-cli"), format: "auto", label: "Antigravity" },
 ];
 const watchPaths = process.env.LLM_TOOLKIT_WATCH_PATHS ?? process.env.CLAUDE_ASSIST_WATCH_PATHS;
 const indexSources = watchPaths

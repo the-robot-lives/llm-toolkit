@@ -3,6 +3,7 @@
 import Database from "better-sqlite3";
 import type {
   AgentHarness,
+  ConversationEnrichment,
   Conversation,
   RawTranscriptEvent,
   ThreadEdit,
@@ -108,7 +109,10 @@ export class StorageService {
         summary       TEXT,
         tags          TEXT NOT NULL DEFAULT '[]',
         status        TEXT NOT NULL DEFAULT 'active',
-        source_path   TEXT NOT NULL
+        source_path   TEXT NOT NULL,
+        enrichment    TEXT NOT NULL DEFAULT 'full',
+        source_mtime  INTEGER,
+        source_size   INTEGER
       );
 
       CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_path);
@@ -284,6 +288,7 @@ export class StorageService {
     this.migrateConversationsMeta();
     this.migrateConversationHarness();
     this.migrateIndexingColumns();
+    this.migrateListingColumns();
     this.initVectorTable();
   }
 
@@ -296,6 +301,22 @@ export class StorageService {
     }
     if (!colNames.has("indexed_at")) {
       db.exec("ALTER TABLE conversations ADD COLUMN indexed_at INTEGER");
+    }
+  }
+
+  /** Listing-tier columns (Feature C: list immediately, index later). Idempotent. */
+  private migrateListingColumns(): void {
+    const db = this.getDb();
+    const cols = db.prepare("PRAGMA table_info(conversations)").all() as Array<{ name: string }>;
+    const colNames = new Set(cols.map((c) => c.name));
+    if (!colNames.has("enrichment")) {
+      db.exec("ALTER TABLE conversations ADD COLUMN enrichment TEXT NOT NULL DEFAULT 'full'");
+    }
+    if (!colNames.has("source_mtime")) {
+      db.exec("ALTER TABLE conversations ADD COLUMN source_mtime INTEGER");
+    }
+    if (!colNames.has("source_size")) {
+      db.exec("ALTER TABLE conversations ADD COLUMN source_size INTEGER");
     }
   }
 
@@ -511,11 +532,14 @@ export class StorageService {
     tags?: string[];
     status?: string;
     sourcePath: string;
+    enrichment?: ConversationEnrichment;
+    sourceMtime?: number | null;
+    sourceSize?: number | null;
   }): Promise<void> {
     const db = this.getDb();
     db.prepare(`
-      INSERT INTO conversations (id, harness, project_path, started_at, updated_at, message_count, title, summary, tags, status, source_path)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO conversations (id, harness, project_path, started_at, updated_at, message_count, title, summary, tags, status, source_path, enrichment, source_mtime, source_size)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         harness = excluded.harness,
         project_path = excluded.project_path,
@@ -526,7 +550,10 @@ export class StorageService {
         summary = excluded.summary,
         tags = excluded.tags,
         status = excluded.status,
-        source_path = excluded.source_path
+        source_path = excluded.source_path,
+        enrichment = excluded.enrichment,
+        source_mtime = excluded.source_mtime,
+        source_size = excluded.source_size
     `).run(
       conv.id,
       conv.harness ?? "claude",
@@ -539,6 +566,9 @@ export class StorageService {
       JSON.stringify(conv.tags ?? []),
       conv.status ?? "active",
       conv.sourcePath,
+      conv.enrichment ?? "full",
+      conv.sourceMtime ?? null,
+      conv.sourceSize ?? null,
     );
   }
 
@@ -578,6 +608,23 @@ export class StorageService {
     if (sets.length === 0) return;
     params.push(id);
     db.prepare(`UPDATE conversations SET ${sets.join(", ")} WHERE id = ?`).run(...params);
+  }
+
+  /** True when a conversation row already reflects this exact source file state. */
+  async hasConversationForSource(sourcePath: string, mtimeMs: number, size: number): Promise<boolean> {
+    const db = this.getDb();
+    const row = db.prepare(
+      "SELECT id FROM conversations WHERE source_path = ? AND source_mtime = ? AND source_size = ? LIMIT 1",
+    ).get(sourcePath, Math.round(mtimeMs), size);
+    return row !== undefined;
+  }
+
+  /** Remove listing stubs for a source path once the full parse has established the real id. */
+  async deleteListingStubsForSource(sourcePath: string, keepId: string): Promise<void> {
+    const db = this.getDb();
+    db.prepare(
+      "DELETE FROM conversations WHERE source_path = ? AND id != ? AND enrichment = 'listing'",
+    ).run(sourcePath, keepId);
   }
 
   async getContentHash(id: string): Promise<string | null> {
@@ -1084,6 +1131,9 @@ interface ConversationRow {
   tags: string;
   status: string;
   source_path: string;
+  enrichment?: string;
+  source_mtime?: number | null;
+  source_size?: number | null;
   content_hash?: string | null;
   first_message?: string | null;
   last_message?: string | null;
@@ -1104,6 +1154,9 @@ function rowToConversation(row: ConversationRow): Conversation {
     tags: JSON.parse(row.tags),
     status: row.status as Conversation["status"],
     sourcePath: row.source_path,
+    enrichment: (row.enrichment ?? "full") as ConversationEnrichment,
+    sourceMtime: row.source_mtime ?? null,
+    sourceSize: row.source_size ?? null,
     contentHash: row.content_hash ?? null,
     firstMessage: row.first_message ?? undefined,
     lastMessage: row.last_message ?? undefined,

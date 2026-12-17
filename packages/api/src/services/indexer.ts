@@ -1,10 +1,12 @@
 import { importGeminiConversation } from "./native/gemini.ts";
+import { decodeGrokProjectPath, importGrokConversation, readGrokListingEntry } from "./native/grok.ts";
+import { importAgyConversation, readAgyListings } from "./native/agy.ts";
 import { importClaudeConversation } from "./native/claude.ts";
 import { importCodexConversation } from "./native/codex.ts";
 // 〚📁:4b2c3249-a37a-5486-a806-6fc7634583f1〛 IndexerService :: JSONL scan to raw/universal/flat layers + two-tier LLM enrichment.
 
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   extractTextContent,
@@ -34,7 +36,7 @@ const WORK_EXTRACTION_MAX_MESSAGE_CHARS = 1800;
 const WORK_EXTRACTION_MAX_BATCH_CHARS = 12_000;
 
 export interface IndexProgress {
-  phase: "idle" | "scan" | "describe" | "work-items" | "embed" | "done";
+  phase: "idle" | "listing" | "scan" | "describe" | "work-items" | "embed" | "done";
   current: number;
   total: number;
   currentFile?: string;
@@ -144,11 +146,12 @@ export class IndexerService {
     const useLocal = options.useLocalLlm ?? this.indexingDefaults.preferLocal;
 
     this.storage.setIndexStatus("indexing");
-    this._progress = { phase: "scan", current: 0, total: 0 };
+    this._progress = { phase: "listing", current: 0, total: 0 };
+    await this.runListingPass();
 
     const allFiles: Array<{ source: IndexSource; filePath: string }> = [];
     for (const source of this.indexSources) {
-      allFiles.push(...findJsonlFiles(source.path).map((filePath) => ({ source, filePath })));
+      allFiles.push(...findSourceFiles(source).map((filePath) => ({ source, filePath })));
     }
 
     this._progress = { phase: "scan", current: 0, total: allFiles.length };
@@ -187,6 +190,131 @@ export class IndexerService {
     }, 2500);
     return { indexed, errors, skipped };
   }
+
+  /**
+   * Listing pass (Feature C): cheap per-source walks that upsert listing-tier
+   * stub rows so sessions appear immediately, ahead of the full parse. No
+   * message bodies are parsed — only mtimes, small file samples, and listing
+   * databases. Files already present with the same (source_path, mtime, size)
+   * are skipped entirely.
+   */
+  private async runListingPass(): Promise<void> {
+    const listable = this.indexSources.filter((source) =>
+      source.harness === "claude" || source.harness === "codex" || source.harness === "grok" || source.harness === "agy"
+    );
+    this._progress = { phase: "listing", current: 0, total: listable.length };
+    let done = 0;
+    for (const source of listable) {
+      this._progress = { phase: "listing", current: ++done, total: listable.length, currentFile: basename(source.path) };
+      try {
+        if (source.harness === "grok") await this.listGrokSource(source);
+        else if (source.harness === "agy") await this.listAgySource(source);
+        else await this.listCheapJsonlSource(source);
+      } catch (err) {
+        console.warn(`Listing pass skipped ${source.path}:`, err instanceof Error ? err.message : err);
+      }
+    }
+  }
+
+  private async listGrokSource(source: IndexSource): Promise<void> {
+    let sessionDirs: string[];
+    try {
+      sessionDirs = readdirSync(source.path, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => join(source.path, entry.name));
+    } catch {
+      return; // Missing/unreadable ~/.grok/sessions — nothing to list.
+    }
+    for (const sessionDir of sessionDirs) {
+      const entry = readGrokListingEntry(sessionDir);
+      if (!entry) continue;
+      let mtimeMs: number | null = null;
+      let size: number | null = null;
+      try {
+        const stat = statSync(entry.chatHistoryPath);
+        mtimeMs = Math.round(stat.mtimeMs);
+        size = stat.size;
+      } catch {
+        // chat_history.jsonl missing; list from summary.json alone.
+      }
+      if (mtimeMs !== null && size !== null && await this.storage.hasConversationForSource(entry.chatHistoryPath, mtimeMs, size)) continue;
+      await this.storage.upsertConversation({
+        id: entry.conversationId,
+        harness: "grok",
+        projectPath: entry.projectPath,
+        startedAt: entry.startedAt,
+        updatedAt: entry.updatedAt,
+        messageCount: entry.messageCount,
+        title: entry.title,
+        sourcePath: entry.chatHistoryPath,
+        enrichment: "listing",
+        sourceMtime: mtimeMs,
+        sourceSize: size,
+      });
+    }
+  }
+
+  private async listAgySource(source: IndexSource): Promise<void> {
+    for (const entry of readAgyListings(source.path)) {
+      let mtimeMs: number | null = null;
+      let size: number | null = null;
+      try {
+        const stat = statSync(entry.conversationDbPath);
+        mtimeMs = Math.round(stat.mtimeMs);
+        size = stat.size;
+      } catch {
+        // Conversation db missing; list from conversation_summaries alone.
+      }
+      if (mtimeMs !== null && size !== null && await this.storage.hasConversationForSource(entry.conversationDbPath, mtimeMs, size)) continue;
+      await this.storage.upsertConversation({
+        id: `agy:${entry.conversationId}`,
+        harness: "agy",
+        projectPath: entry.workspace,
+        startedAt: entry.lastModified,
+        updatedAt: entry.lastModified,
+        messageCount: entry.stepCount,
+        title: entry.title,
+        summary: entry.preview || undefined,
+        sourcePath: entry.conversationDbPath,
+        enrichment: "listing",
+        sourceMtime: mtimeMs,
+        sourceSize: size,
+      });
+    }
+  }
+
+  private async listCheapJsonlSource(source: IndexSource): Promise<void> {
+    const files = findJsonlFiles(source.path);
+    for (const filePath of files) {
+      let mtimeMs: number;
+      let size: number;
+      try {
+        const stat = statSync(filePath);
+        mtimeMs = Math.round(stat.mtimeMs);
+        size = stat.size;
+      } catch {
+        continue;
+      }
+      const prev = this.fileModTimes.get(filePath);
+      if ((prev && prev >= mtimeMs) || await this.storage.hasConversationForSource(filePath, mtimeMs, size)) continue;
+      const listing = cheapJsonlListing(filePath, source.harness);
+      if (!listing) continue;
+      await this.storage.upsertConversation({
+        id: listingStubId(filePath),
+        harness: source.harness,
+        projectPath: listing.projectPath,
+        startedAt: listing.startedAt,
+        updatedAt: listing.updatedAt,
+        messageCount: 0,
+        title: listing.title,
+        sourcePath: filePath,
+        enrichment: "listing",
+        sourceMtime: mtimeMs,
+        sourceSize: size,
+      });
+    }
+  }
+
 
   /** Choose an LLM for a pass. Returns null when no usable profile/service. */
   private async llmForPass(preferLocal: boolean): Promise<{ complete: LlmService; label: string } | null> {
@@ -340,8 +468,13 @@ export class IndexerService {
   async watch(): Promise<void> {
     try {
       const chokidar = await import("chokidar");
+      const watchPaths = this.indexSources.flatMap((source) => {
+        if (source.harness === "agy") return [join(source.path, "conversations", "*.db")];
+        if (source.harness === "grok") return [join(source.path, "**", "chat_history.jsonl")];
+        return [join(source.path, "**/*.jsonl")];
+      });
       const watcher = chokidar.watch(
-        this.indexSources.map((source) => join(source.path, "**/*.jsonl")),
+        watchPaths,
         { ignoreInitial: true, awaitWriteFinish: { stabilityThreshold: 1000 } },
       );
 
@@ -374,8 +507,8 @@ export class IndexerService {
     for (const source of this.indexSources) {
       const dirEntries = new Map<string, string[]>();
 
-      const jsonlFiles = findJsonlFiles(source.path);
-      for (const filePath of jsonlFiles) {
+      const sourceFiles = findSourceFiles(source);
+      for (const filePath of sourceFiles) {
         const dirName = basename(dirname(filePath));
         if (!dirEntries.has(dirName)) dirEntries.set(dirName, []);
         dirEntries.get(dirName)!.push(filePath);
@@ -384,7 +517,9 @@ export class IndexerService {
       for (const [dirName, files] of dirEntries) {
         const projectPath = source.harness === "claude"
           ? decodeProjectPath(join(source.path, dirName))
-          : dirName;
+          : source.harness === "grok"
+            ? decodeGrokProjectPath(join(source.path, dirName))
+            : dirName;
         let newCount = 0;
         for (const f of files) {
           const mtime = statSync(f).mtimeMs;
@@ -433,6 +568,16 @@ export class IndexerService {
     const projectPath = parsed.projectPath ?? decodeProjectPath(dirname(filePath));
     const title = parsed.title ?? generateTitleFromMessages(parsed.messages);
 
+    let sourceMtime: number | null = null;
+    let sourceSize: number | null = null;
+    try {
+      const stat = statSync(filePath);
+      sourceMtime = Math.round(stat.mtimeMs);
+      sourceSize = stat.size;
+    } catch {
+      // Source vanished between scan and parse; index what we parsed.
+    }
+
     const messages: StoredMessage[] = parsed.messages.map((message) => ({
       conversationId,
       role: message.role,
@@ -455,7 +600,13 @@ export class IndexerService {
       tags: existing?.tags,
       status: existing?.status,
       sourcePath: filePath,
+      enrichment: "full",
+      sourceMtime,
+      sourceSize,
     });
+    // The full parse established the real conversation id; drop any listing-tier
+    // stub rows recorded for the same source file under a different id.
+    await this.storage.deleteListingStubsForSource(filePath, conversationId);
     await this.storage.setContentIndexMeta(conversationId, { contentHash });
 
     if (unchanged) return;
@@ -746,6 +897,115 @@ function normalizeKey(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
+
+const LISTING_HEAD_BYTES = 64 * 1024;
+const LISTING_TAIL_BYTES = 16 * 1024;
+
+/** Stable listing-tier stub id for a source file (real id arrives with the full parse). */
+function listingStubId(filePath: string): string {
+  return `listing:${createHash("sha256").update(filePath).digest("hex").slice(0, 16)}`;
+}
+
+/**
+ * Cheap listing-tier probe for JSONL transcripts: read only the head and tail
+ * of the file and pull out title/timestamps/cwd without a full parse.
+ */
+function cheapJsonlListing(filePath: string, harness: AgentHarness): {
+  title: string;
+  projectPath: string;
+  startedAt: string;
+  updatedAt: string;
+} | null {
+  let head = "";
+  let tail = "";
+  try {
+    const fd = openSync(filePath, "r");
+    try {
+      const stat = fstatSync(fd);
+      const size = stat.size;
+      const headBuf = Buffer.alloc(Math.min(LISTING_HEAD_BYTES, size));
+      if (headBuf.length > 0) {
+        readSync(fd, headBuf, 0, headBuf.length, 0);
+        head = headBuf.toString("utf-8");
+      }
+      const tailLen = Math.min(LISTING_TAIL_BYTES, Math.max(0, size - headBuf.length));
+      if (tailLen > 0) {
+        const tailBuf = Buffer.alloc(tailLen);
+        readSync(fd, tailBuf, 0, tailLen, size - tailLen);
+        tail = tailBuf.toString("utf-8");
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+
+  let startedAt = "";
+  let updatedAt = "";
+  let title = "";
+  let cwd = "";
+  let done = false;
+  const scanChunk = (chunk: string) => {
+    if (done) return;
+    for (const line of chunk.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("{")) continue;
+      let record: Record<string, unknown>;
+      try {
+        record = JSON.parse(trimmed) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const ts = typeof record.timestamp === "string" ? record.timestamp : "";
+      if (ts) {
+        if (!startedAt || ts < startedAt) startedAt = ts;
+        if (!updatedAt || ts > updatedAt) updatedAt = ts;
+      }
+      if (!cwd) {
+        for (const key of ["cwd", "cwd_path", "workingDirectory"]) {
+          const value = record[key];
+          if (typeof value === "string" && value) { cwd = value; break; }
+        }
+      }
+      if (!title) {
+        const text = listingRecordText(record);
+        if (text) title = truncateTitle(text);
+      }
+      if (title && cwd && startedAt && updatedAt) { done = true; return; }
+    }
+  };
+  scanChunk(head);
+  scanChunk(tail);
+
+  if (!title && !startedAt && !cwd) return null;
+  const projectPath = cwd || (harness === "claude" ? decodeProjectPath(dirname(filePath)) : dirname(filePath));
+  return { title: title || "Pending import", projectPath, startedAt, updatedAt };
+}
+
+function listingRecordText(record: Record<string, unknown>): string {
+  const message = record.message as { content?: unknown } | undefined;
+  for (const source of [message?.content, record.content, record.display, record.text]) {
+    const text = listingTextFrom(source);
+    if (text) return text;
+  }
+  return "";
+}
+
+function listingTextFrom(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (!Array.isArray(value)) return "";
+  const parts: string[] = [];
+  for (const item of value) {
+    if (typeof item === "string") { parts.push(item); continue; }
+    if (item && typeof item === "object") {
+      const block = item as { type?: string; text?: unknown };
+      if ((block.type === "text" || block.type === undefined) && typeof block.text === "string") parts.push(block.text);
+    }
+  }
+  return parts.join(" ").trim();
+}
+
 function parseHarnessFile(harness: AgentHarness, filePath: string): ParsedConversation | null {
   switch (harness) {
     case "claude":
@@ -756,11 +1016,32 @@ function parseHarnessFile(harness: AgentHarness, filePath: string): ParsedConver
       const thread = importGeminiConversation(readFileSync(filePath, "utf-8"), filePath);
       return { startedAt: thread.startedAt, updatedAt: thread.updatedAt, projectPath: thread.projectPath, title: thread.title, messages: thread.messages.map(universalToSearchMessage), universalMessages: thread.messages, rawEvents: thread.rawEvents ?? [], providerMetadata: thread.providerMetadata };
     }
+    case "grok": {
+      const thread = importGrokConversation(readFileSync(filePath, "utf-8"), filePath);
+      return { startedAt: thread.startedAt, updatedAt: thread.updatedAt, projectPath: thread.projectPath, title: thread.title, id: thread.id, messages: thread.messages.map(universalToSearchMessage), universalMessages: thread.messages, rawEvents: thread.rawEvents ?? [], providerMetadata: thread.providerMetadata };
+    }
+    case "agy":
+      return parseAgyFile(filePath);
     case "opencode":
     case "aider":
     case "other":
       return parsePendingHarnessFile(harness, filePath);
   }
+}
+
+function parseAgyFile(filePath: string): ParsedConversation | null {
+  const thread = importAgyConversation(filePath);
+  return {
+    id: thread.id,
+    startedAt: thread.startedAt,
+    updatedAt: thread.updatedAt,
+    projectPath: thread.projectPath,
+    title: thread.title,
+    messages: thread.messages.map(universalToSearchMessage),
+    universalMessages: thread.messages,
+    rawEvents: thread.rawEvents ?? [],
+    providerMetadata: thread.providerMetadata,
+  };
 }
 
 function parsePendingHarnessFile(harness: AgentHarness, _filePath: string): ParsedConversation | null {
@@ -993,6 +1274,46 @@ function findCodexRoot(filePath: string): string | null {
     current = dirname(current);
   }
   return null;
+}
+
+/** Harness-aware source discovery: each provider stores transcripts differently. */
+function findSourceFiles(source: IndexSource): string[] {
+  if (source.harness === "grok") return findGrokChatHistoryFiles(source.path);
+  if (source.harness === "agy") return findAgyConversationDbs(source.path);
+  return findJsonlFiles(source.path);
+}
+
+/** Grok Build: only chat_history.jsonl files are transcripts; skip summaries/lock/event files. */
+function findGrokChatHistoryFiles(root: string): string[] {
+  const results: string[] = [];
+  try {
+    const entries = readdirSync(root, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = join(root, entry.name);
+      if (entry.isDirectory()) {
+        results.push(...findGrokChatHistoryFiles(fullPath));
+      } else if (entry.name === "chat_history.jsonl") {
+        results.push(fullPath);
+      }
+    }
+  } catch {
+    // Skip directories we can't read.
+  }
+  return results;
+}
+
+/** Antigravity: per-conversation SQLite dbs live in <root>/conversations/*.db. */
+function findAgyConversationDbs(root: string): string[] {
+  const results: string[] = [];
+  try {
+    const conversationsDir = join(root, "conversations");
+    for (const entry of readdirSync(conversationsDir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith(".db")) results.push(join(conversationsDir, entry.name));
+    }
+  } catch {
+    // Missing/unreadable conversations dir.
+  }
+  return results;
 }
 
 function normalizeIndexSources(sources: Array<string | IndexSource>): IndexSource[] {

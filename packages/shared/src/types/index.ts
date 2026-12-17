@@ -13,7 +13,10 @@ export type RecordType =
   | "custom-title"
   | "agent-name";
 
-export type AgentHarness = "claude" | "codex" | "gemini" | "opencode" | "aider" | "other";
+export type AgentHarness = "claude" | "codex" | "gemini" | "grok" | "agy" | "opencode" | "aider" | "other";
+
+/** Enrichment tier of a stored conversation row: listing stubs arrive before the full parse. */
+export type ConversationEnrichment = "listing" | "full";
 
 export interface IndexSource {
   harness: AgentHarness;
@@ -263,6 +266,12 @@ export interface Conversation {
   status: "active" | "archived" | "edited";
   sourcePath: string;
   contentHash?: string | null;
+  /** "listing" rows are cheap stubs awaiting the full parse; absent/undefined is treated as "full". */
+  enrichment?: ConversationEnrichment;
+  /** Source file mtime (ms) at last index; used to skip unchanged files cheaply. */
+  sourceMtime?: number | null;
+  /** Source file size (bytes) at last index; paired with sourceMtime for cheap skips. */
+  sourceSize?: number | null;
   firstMessage?: string;
   lastMessage?: string;
 }

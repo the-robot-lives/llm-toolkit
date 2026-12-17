@@ -16,6 +16,8 @@ const DEFAULTS: AppConfig = {
   indexSources: [
     { harness: "claude", path: join(homedir(), ".claude", "projects"), format: "jsonl", label: "Claude Code" },
     { harness: "codex", path: join(homedir(), ".codex", "sessions"), format: "jsonl", label: "Codex" },
+    { harness: "grok", path: join(homedir(), ".grok", "sessions"), format: "jsonl", label: "Grok Build" },
+    { harness: "agy", path: join(homedir(), ".gemini", "antigravity-cli"), format: "auto", label: "Antigravity" },
   ],
   embedding: { provider: "local", model: "all-MiniLM-L6-v2" },
   server: { port: 3100, host: "localhost" },

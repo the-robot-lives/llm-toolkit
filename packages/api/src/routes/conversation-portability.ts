@@ -5,7 +5,7 @@ import type { AgentHarness, EditedMessage, UniversalContentBlock, UniversalMessa
 import { ConversationPortabilityService, type ConversationCloneRequest } from "../services/conversation-portability.ts";
 import { nativeConversationAdapters, validateConversationContent } from "../services/conversation-validator.ts";
 
-const targets = new Set(["claude", "codex", "gemini", "opencode", "aider", "other", "universal"]);
+const targets = new Set(["claude", "codex", "gemini", "grok", "agy", "opencode", "aider", "other", "universal"]);
 
 export function createConversationPortabilityRoutes(service: ConversationPortabilityService): Hono {
   const routes = new Hono();
@@ -21,7 +21,7 @@ export function createConversationPortabilityRoutes(service: ConversationPortabi
   });
   routes.get("/format-capabilities", async (c) => {
     const adapters = await nativeConversationAdapters();
-    return c.json({ data: { universalVersion: 1, targets: ["claude", "codex", "gemini", "opencode", "aider", "other"].map((harness) => ({ harness, native: Boolean(adapters[harness as "claude" | "codex" | "gemini"]), compatibilityVersion: adapters[harness as "claude" | "codex" | "gemini"]?.compatibilityVersion ?? "unsupported", destinations: harness === "claude" || harness === "codex" || harness === "gemini" ? service.destinations(harness) : [] })) } });
+    return c.json({ data: { universalVersion: 1, targets: ["claude", "codex", "gemini", "grok", "agy", "opencode", "aider", "other"].map((harness) => ({ harness, native: Boolean(adapters[harness as "claude" | "codex" | "gemini"]), compatibilityVersion: adapters[harness as "claude" | "codex" | "gemini"]?.compatibilityVersion ?? "unsupported", destinations: harness === "claude" || harness === "codex" || harness === "gemini" ? service.destinations(harness) : [] })) } });
   });
   routes.post("/validate", async (c) => {
     try {

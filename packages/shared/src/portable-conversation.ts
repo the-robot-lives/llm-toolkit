@@ -1,7 +1,7 @@
 import type { AgentHarness, UniversalContentBlock, UniversalMessage, UniversalThread } from "./types/index.ts";
 import type { ConversationCompatibilityIssue, PortableConversationDocument } from "./types/portable-conversation.ts";
 
-const HARNESSES = new Set<AgentHarness>(["claude", "codex", "gemini", "opencode", "aider", "other"]);
+const HARNESSES = new Set<AgentHarness>(["claude", "codex", "gemini", "grok", "agy", "opencode", "aider", "other"]);
 const ROLES = new Set(["system", "developer", "user", "assistant", "tool"]);
 const BLOCK_TYPES = new Set(["text", "thinking", "redacted_thinking", "tool_use", "tool_result", "image", "audio", "document", "unknown"]);
 const MAX_DOCUMENT_CHARS = 50_000_000;

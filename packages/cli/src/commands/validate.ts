@@ -15,7 +15,7 @@ export async function runValidateCommand(args: string[]): Promise<number> {
       else if (!arg.startsWith("-") && !file) file = arg;
       else throw new Error(`Unknown option: ${arg}`);
     }
-    if (!file || !["claude", "codex", "gemini", "opencode", "aider", "other", "universal"].includes(target)) throw new Error("Provide a file and --target. Run llm-toolkit validate --help for usage.");
+    if (!file || !["claude", "codex", "gemini", "grok", "agy", "opencode", "aider", "other", "universal"].includes(target)) throw new Error("Provide a file and --target. Run llm-toolkit validate --help for usage.");
     const path = resolve(file);
     if (statSync(path).size > 50_000_000) throw new Error("Maximum input size is 50 MB; the file was not changed");
     const content = readFileSync(path, "utf8");

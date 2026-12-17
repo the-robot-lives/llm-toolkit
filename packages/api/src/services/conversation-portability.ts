@@ -57,9 +57,14 @@ export class ConversationPortabilityService {
   private previews = new Map<string, PreviewState>();
   constructor(private storage: StorageService, private indexer?: IndexerService, private options: PortabilityOptions = {}) {}
 
-  destinations(harness: NativeConversationHarness): string[] {
+  destinations(harness: AgentHarness): string[] {
     const configured = (this.options.sources ?? this.indexer?.getSources() ?? []).filter((source) => source.harness === harness).map((source) => canonicalRoot(expandHome(source.path, this.options.homeDir)));
-    const standard = harness === "claude" ? join(this.options.homeDir ?? homedir(), ".claude", "projects") : harness === "codex" ? join(this.options.homeDir ?? homedir(), ".codex", "sessions") : join(this.options.homeDir ?? homedir(), ".gemini", "tmp");
+    const home = this.options.homeDir ?? homedir();
+    const standard = harness === "claude" ? join(home, ".claude", "projects")
+      : harness === "codex" ? join(home, ".codex", "sessions")
+      : harness === "grok" ? join(home, ".grok", "sessions")
+      : harness === "agy" ? join(home, ".gemini", "antigravity-cli")
+      : join(home, ".gemini", "tmp");
     return [...new Set(configured.length ? configured : [canonicalRoot(standard)])];
   }
 

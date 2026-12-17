@@ -20,6 +20,8 @@ export function exportUniversalThreadToHarness(request: HarnessTransferRequest):
     case "codex":
       return pendingExport(request, "Exporter is not implemented yet; provider quirks need compatibility tests.");
     case "gemini":
+    case "grok":
+    case "agy":
     case "opencode":
     case "aider":
       return pendingExport(request, "TODO: transcript examples are pending; validate target format before exporting.");

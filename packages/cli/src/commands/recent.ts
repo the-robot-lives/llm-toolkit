@@ -27,6 +27,8 @@ export interface RecentSession {
   messageCount: number;
   firstMessage: string | null;
   lastMessage: string | null;
+  /** "listing" rows are fast stubs still awaiting the full index pass; absent means "full". */
+  enrichment?: string;
 }
 
 interface RecentRow {
@@ -40,6 +42,7 @@ interface RecentRow {
   message_count: number;
   first_message: string | null;
   last_message: string | null;
+  enrichment?: string;
 }
 
 // <REMOVED UUID HERE> runRecentCommand :: auto-generated pointer for public function runRecentCommand
@@ -62,11 +65,29 @@ export function runRecentCommand(args: string[]): number {
       console.log(JSON.stringify({ since: since.toISOString(), sessions }, null, 2));
     } else {
       console.log(formatRecentSessions(sessions, options));
+      if (sessions.length === 0 && conversationCount(dbPath) === 0) {
+        console.log(`\nThe index at ${dbPath} has no conversations yet; run \`llm-toolkit index\` to populate it.`);
+      }
     }
     return 0;
   } catch (error) {
     console.error(`llm-toolkit recent: ${error instanceof Error ? error.message : String(error)}`);
     return 1;
+  }
+}
+
+/** Total conversations in the index, or null when the db/table is unavailable. */
+function conversationCount(dbPath: string): number | null {
+  try {
+    const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    try {
+      const row = db.prepare("SELECT COUNT(*) AS n FROM conversations").get() as { n: number };
+      return row.n;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
   }
 }
 
@@ -165,6 +186,10 @@ export function queryRecentSessions(dbPath: string, since: Date, limit: number):
   }
 
   try {
+    const columns = new Set(
+      (db.prepare("PRAGMA table_info(conversations)").all() as Array<{ name: string }>).map((c) => c.name),
+    );
+    const enrichmentSelect = columns.has("enrichment") ? "c.enrichment" : "'full' AS enrichment";
     const rows = db.prepare(`
       SELECT
         c.id,
@@ -175,6 +200,7 @@ export function queryRecentSessions(dbPath: string, since: Date, limit: number):
         c.started_at,
         c.updated_at,
         c.message_count,
+        ${enrichmentSelect},
         (SELECT m.content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id ASC LIMIT 1) AS first_message,
         (SELECT m.content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message
       FROM conversations c
@@ -194,6 +220,7 @@ export function queryRecentSessions(dbPath: string, since: Date, limit: number):
       messageCount: row.message_count,
       firstMessage: row.first_message,
       lastMessage: row.last_message,
+      enrichment: row.enrichment ?? "full",
     }));
   } catch (error) {
     if (error instanceof Error && error.message.includes("no such table")) {
@@ -211,7 +238,7 @@ export function formatRecentSessions(sessions: RecentSession[], options: RecentO
   if (sessions.length === 0) return `${header}\nNo indexed sessions were updated in this period.`;
 
   const blocks = sessions.map((session, index) => [
-    `${index + 1}. ${session.title || "Untitled session"}`,
+    `${index + 1}. ${session.title || "Untitled session"}${session.enrichment !== "full" ? " (pending)" : ""}`,
     `   id:        ${session.id}`,
     `   updated:   ${formatTimestamp(session.updatedAt)} (${session.messageCount} messages)`,
     `   directory: ${session.directory}`,
